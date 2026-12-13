@@ -15,6 +15,17 @@
 - 系统菜单 / 拖放打开
 - 更多真实手写笔设备的延迟与掌压验收
 
+## [0.4.34] - 2026-12-13
+
+### Fixed
+
+- PDF 底图在打开、缩放或切换页面时闪白：当目标缩放级别的瓦片未齐时，
+  优先绘制已缓存的完整较低 z 层；首次打开会额外预取一张低分辨率预览瓦片，
+  等目标层完整后再原子切换。
+- 外部修改触发的 manifest 刷新不再清空全部瓦片，也不再无条件重置缩放/平移；
+  只有页面几何真正变化时才重新适配页面。
+- 新增瓦片回退回归测试，Flutter 测试增至 120 个。
+
 ## [0.4.33] - 2026-12-13
 
 ### Fixed
@@ -108,7 +119,8 @@
 - 机器可读协议契约与架构决策记录。
 - 坐标变换、笔迹几何、同步与烘焙测试基线。
 
-[Unreleased]: https://github.com/AliceAuto/vessel-pdf/compare/v0.4.33...HEAD
+[Unreleased]: https://github.com/AliceAuto/vessel-pdf/compare/v0.4.34...HEAD
+[0.4.34]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.34
 [0.4.33]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.33
 [0.4.32]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.32
 [0.4.31]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.31

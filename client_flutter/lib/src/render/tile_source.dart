@@ -53,6 +53,22 @@ class _TileKey {
   int get hashCode => Object.hash(page, z, x, y);
 }
 
+class _TileRange {
+  const _TileRange({
+    required this.tileScale,
+    required this.firstCol,
+    required this.lastCol,
+    required this.firstRow,
+    required this.lastRow,
+  });
+
+  final double tileScale;
+  final int firstCol;
+  final int lastCol;
+  final int firstRow;
+  final int lastRow;
+}
+
 class _TileRequest {
   _TileRequest(this.future);
 
@@ -116,6 +132,11 @@ class TileSource {
   /// Starts requests for the visible tile range and returns the ones already
   /// decoded. Missing tiles are fetched in the background and reported through
   /// [revision].
+  ///
+  /// When the exact zoom level is not fully cached (common while pinch-zooming
+  /// or immediately after opening a new z), this falls back to the highest
+  /// lower z level that fully covers the viewport. That keeps the page visible
+  /// instead of flashing white while the new tiles stream in.
   List<TileDraw> visibleTiles({
     required CoordTransformer transformer,
     required TilePageInfo page,
@@ -124,46 +145,116 @@ class TileSource {
     required double devicePixelRatio,
   }) {
     if (_disposed) return const <TileDraw>[];
-    final scale = transformer.scale;
-    final z = zForScale(scale, devicePixelRatio);
+    final targetZ = zForScale(transformer.scale, devicePixelRatio);
+    final targetRange = _rangeFor(
+      targetZ,
+      transformer,
+      viewportWidth,
+      viewportHeight,
+    );
+    final targetDraws = <TileDraw>[];
+    final targetComplete = _collect(
+      targetZ,
+      targetRange,
+      page,
+      targetDraws,
+      requestMissing: true,
+      scale: transformer.scale,
+      pan: transformer.pan,
+    );
+    var draws = targetDraws;
+    var fallbackFound = false;
+    if (!targetComplete) {
+      for (var z = targetZ - 1; z >= 0; z -= 1) {
+        final range = _rangeFor(z, transformer, viewportWidth, viewportHeight);
+        final candidate = <TileDraw>[];
+        if (_collect(
+          z,
+          range,
+          page,
+          candidate,
+          requestMissing: false,
+          scale: transformer.scale,
+          pan: transformer.pan,
+        )) {
+          draws = candidate;
+          fallbackFound = true;
+          break;
+        }
+      }
+    }
+    if (!targetComplete && !fallbackFound && targetZ > 0) {
+      // First open: ask for a single low-resolution page layer so the sheet is
+      // visible immediately instead of staying white until the sharp tiles
+      // arrive. The next revision switches to a complete higher z atomically.
+      final preview = <TileDraw>[];
+      _collect(
+        0,
+        _rangeFor(0, transformer, viewportWidth, viewportHeight),
+        page,
+        preview,
+        requestMissing: true,
+        scale: transformer.scale,
+        pan: transformer.pan,
+      );
+    }
+    _trim();
+    return draws;
+  }
+
+  _TileRange _rangeFor(
+    int z,
+    CoordTransformer transformer,
+    double viewportWidth,
+    double viewportHeight,
+  ) {
     final tileScale = tileScaleForZ(z);
     final display = transformer.displaySize;
     final cols = math.max(1, (display.width * tileScale / tilePx).ceil());
     final rows = math.max(1, (display.height * tileScale / tilePx).ceil());
+    final scale = transformer.scale;
     final pan = transformer.pan;
-
     final minDx = -pan.x / scale;
     final maxDx = (viewportWidth - pan.x) / scale;
     final minDyTop = -pan.y / scale;
     final maxDyBottom = (viewportHeight - pan.y) / scale;
-
-    final firstCol = math.max(0, (minDx * tileScale / tilePx).floor());
-    final lastCol = math.min(cols - 1, (maxDx * tileScale / tilePx).floor());
-    final firstRow = math.max(0, (minDyTop * tileScale / tilePx).floor());
-    final lastRow = math.min(
-      rows - 1,
-      (maxDyBottom * tileScale / tilePx).floor(),
+    return _TileRange(
+      tileScale: tileScale,
+      firstCol: math.max(0, (minDx * tileScale / tilePx).floor()),
+      lastCol: math.min(cols - 1, (maxDx * tileScale / tilePx).floor()),
+      firstRow: math.max(0, (minDyTop * tileScale / tilePx).floor()),
+      lastRow: math.min(rows - 1, (maxDyBottom * tileScale / tilePx).floor()),
     );
+  }
 
-    final draws = <TileDraw>[];
-    for (var row = firstRow; row <= lastRow; row += 1) {
-      for (var col = firstCol; col <= lastCol; col += 1) {
+  bool _collect(
+    int z,
+    _TileRange range,
+    TilePageInfo page,
+    List<TileDraw> out, {
+    required bool requestMissing,
+    required double scale,
+    required Pt pan,
+  }) {
+    var complete = true;
+    for (var row = range.firstRow; row <= range.lastRow; row += 1) {
+      for (var col = range.firstCol; col <= range.lastCol; col += 1) {
         final key = _TileKey(page.index, z, col, row);
         final cacheKey = _key(key, page);
         final image = _cache[cacheKey];
-        if (image != null) {
-          _touch(cacheKey);
-          final left = col * tilePx * scale / tileScale + pan.x;
-          final top = row * tilePx * scale / tileScale + pan.y;
-          final size = tilePx / tileScale * scale;
-          draws.add(TileDraw(image: image, left: left, top: top, size: size));
-        } else {
-          unawaited(_load(key, page));
+        if (image == null) {
+          complete = false;
+          if (requestMissing) unawaited(_load(key, page));
+          continue;
         }
+        _touch(cacheKey);
+        final left = col * tilePx * scale / range.tileScale + pan.x;
+        final top = row * tilePx * scale / range.tileScale + pan.y;
+        final size = tilePx / range.tileScale * scale;
+        out.add(TileDraw(image: image, left: left, top: top, size: size));
       }
     }
-    _trim();
-    return draws;
+    return complete;
   }
 
   Future<void> _load(_TileKey key, TilePageInfo page) async {

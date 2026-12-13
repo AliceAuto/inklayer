@@ -1431,17 +1431,30 @@ class ViewerController extends ChangeNotifier {
     try {
       final next = await api.manifest(docId);
       if (_disposed) return;
+      final previousBox = _pageBoxFor(_manifest, _pageIndex);
       _manifest = next;
       _pageIndex = _pageIndex.clamp(1, math.max(1, next.pageCount));
-      transformer = CoordTransformer(_pageBoxFor(next, _pageIndex));
-      _tileSource?.clear();
+      final nextBox = _pageBoxFor(next, _pageIndex);
+      final geometryChanged = !_samePageBox(previousBox, nextBox);
+      if (geometryChanged) {
+        transformer = CoordTransformer(nextBox);
+      }
+      // Tile keys already include epoch/contentTag. Clearing here would blank
+      // the page until every tile is refetched, which looks like a flash during
+      // an external save; let the cache trim itself instead.
       await _refreshSnapshot();
-      fitPage();
+      if (geometryChanged) fitPage();
       notifyListeners();
     } catch (error) {
       _error = '刷新 PDF 失败：$error';
       notifyListeners();
     }
+  }
+
+  static bool _samePageBox(PageBox a, PageBox b) {
+    return a.index == b.index &&
+        a.rotation == b.rotation &&
+        listEquals(a.crop, b.crop);
   }
 
   void _schedulePersist() {
