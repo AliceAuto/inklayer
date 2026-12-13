@@ -30,7 +30,7 @@ flate2 = "1"
 pdfium-render = "0.8"
 image = { version = "0.25", default-features = false, features = ["png", "webp", "jpeg"] }
 
-sqlx = { version = "0.8", default-features = false, features = [
+sqlx = { version = "0.9", default-features = false, features = [
   "runtime-tokio",
   "sqlite",
   "migrate",
