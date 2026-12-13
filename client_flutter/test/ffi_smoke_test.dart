@@ -3,12 +3,13 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:inklayer_flutter/src/core/model/ink.dart';
 import 'package:inklayer_flutter/src/rust/api/store.dart';
-import 'package:inklayer_flutter/src/rust/frb_generated.dart';
+
+import 'support/rust_library.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(() async {
-    await RustLib.init();
+    await initRustForTests();
   });
 
   test('FFI store roundtrip', () {

@@ -4,9 +4,10 @@ import 'dart:ui';
 import 'package:flutter/gestures.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:inklayer_flutter/src/api/api_client.dart';
-import 'package:inklayer_flutter/src/rust/frb_generated.dart';
 import 'package:inklayer_flutter/src/sync/sync_controller.dart';
 import 'package:inklayer_flutter/src/viewer/viewer_controller.dart';
+
+import '../support/rust_library.dart';
 
 const bool _enabled = bool.fromEnvironment('INKLAYER_INTEGRATION');
 const String _server = String.fromEnvironment(
@@ -23,7 +24,7 @@ void main() {
 
   setUpAll(() async {
     HttpOverrides.global = null;
-    await RustLib.init();
+    await initRustForTests();
   });
 
   test(
