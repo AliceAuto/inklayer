@@ -32,6 +32,7 @@ class ViewerPage extends StatefulWidget {
     this.forceTouchPan = false,
     this.initialPage,
     this.openRequestId,
+    this.readOnly = false,
   });
 
   final ApiClient api;
@@ -46,6 +47,9 @@ class ViewerPage extends StatefulWidget {
 
   /// Changes when a new control request targets the already-open document.
   final String? openRequestId;
+
+  /// Opened via an `intent=view` link; no edit tools or session.
+  final bool readOnly;
 
   @override
   State<ViewerPage> createState() => _ViewerPageState();
@@ -106,6 +110,7 @@ class _ViewerPageState extends State<ViewerPage>
         forceTouchPan: widget.forceTouchPan,
         initialPage: widget.initialPage ?? 1,
         controlRequestId: widget.openRequestId,
+        readOnly: widget.readOnly,
       );
       controller.setPredictionGain(await PredictionSettings.loadGain());
       controller.setPointerGuard(_isPointerOverChrome);
@@ -209,7 +214,10 @@ class _ViewerPageState extends State<ViewerPage>
                   if (_loading) const _LoadingOverlay(label: '正在打开 PDF…'),
                   if (_error != null)
                     _ErrorOverlay(message: _error!, onRetry: _load),
-                  if (controller != null && !_loading && _error == null)
+                  if (controller != null &&
+                      !_loading &&
+                      _error == null &&
+                      !widget.readOnly)
                     _ToolDock(controller: controller, dockKey: _toolDockKey),
                   if (controller != null && controller.predictionDebug)
                     Positioned(
@@ -217,7 +225,9 @@ class _ViewerPageState extends State<ViewerPage>
                       top: 12,
                       child: _PredictionHud(controller: controller),
                     ),
-                  if (controller != null && controller.textPlacement)
+                  if (controller != null &&
+                      !widget.readOnly &&
+                      controller.textPlacement)
                     Positioned(
                       top: 12,
                       left: 0,
@@ -569,10 +579,13 @@ class _DocumentBar extends StatelessWidget {
               ),
             ],
             const SizedBox(width: 8),
-            _SavePill(
-              state: controller!.saveState,
-              offline: controller!.status == SyncStatus.offline,
-            ),
+            if (controller!.readOnly)
+              const _ReadOnlyPill()
+            else
+              _SavePill(
+                state: controller!.saveState,
+                offline: controller!.status == SyncStatus.offline,
+              ),
             const SizedBox(width: 6),
             _SyncPill(status: controller!.status),
           ],
@@ -759,6 +772,41 @@ class _SyncPill extends StatelessWidget {
                 ?.copyWith(color: scheme.onSurfaceVariant),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _ReadOnlyPill extends StatelessWidget {
+  const _ReadOnlyPill();
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Tooltip(
+      message: '通过只读链接打开，未建立编辑会话',
+      child: Container(
+        height: 24,
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        decoration: BoxDecoration(
+          color: scheme.surfaceContainerHigh,
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(
+            color: scheme.outlineVariant.withValues(alpha: 0.8),
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.visibility_outlined, size: 13, color: scheme.primary),
+            const SizedBox(width: 4),
+            Text(
+              '只读',
+              style: Theme.of(context).textTheme.labelSmall
+                  ?.copyWith(color: scheme.onSurfaceVariant),
+            ),
+          ],
+        ),
       ),
     );
   }

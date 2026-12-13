@@ -315,7 +315,7 @@ OneNote 的链接模型可以借鉴：本地用 `onenote://`，云端用 HTTPS�
 - 已实现 `GET /open` landing（尝试唤起客户端并提供下载 fallback）；
 - 已实现控制请求状态：`GET /api/v1/control/requests/{id}` 与目标端
   `POST /api/v1/control/requests/{id}/status`；
-- 还没有 `/edit` 签名链接。
+- 已实现 `intent=view` 只读模式与重复链接去重；还没有 `/edit` 签名链接。
 
 这三项是下一阶段的集成工作，不应塞进 CRDT 或编辑会话状态机里。
 

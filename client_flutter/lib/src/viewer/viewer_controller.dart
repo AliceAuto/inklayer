@@ -119,6 +119,7 @@ class ViewerController extends ChangeNotifier {
     this.forceTouchPan = false,
     int initialPage = 1,
     this.controlRequestId,
+    this.readOnly = false,
   }) : _manifest = manifest,
        _pageIndex = _clampPage(manifest, initialPage),
        transformer = CoordTransformer(
@@ -140,6 +141,7 @@ class ViewerController extends ChangeNotifier {
     bool forceTouchPan = false,
     int initialPage = 1,
     String? controlRequestId,
+    bool readOnly = false,
   }) async {
     final controller = ViewerController._(
       api: api,
@@ -156,6 +158,7 @@ class ViewerController extends ChangeNotifier {
       forceTouchPan: forceTouchPan,
       initialPage: initialPage,
       controlRequestId: controlRequestId,
+      readOnly: readOnly,
     );
     await controller._initialize();
     return controller;
@@ -177,6 +180,9 @@ class ViewerController extends ChangeNotifier {
 
   /// Control request that caused this document to open, if any.
   String? controlRequestId;
+
+  /// Link/control requests with `intent=view` open without edit tools.
+  final bool readOnly;
 
   final InkPageModel ink = InkPageModel();
   final BrushSettings brushes = BrushSettings();
@@ -256,6 +262,7 @@ class ViewerController extends ChangeNotifier {
   bool get textPlacement => _textPlacement;
 
   void toggleTextPlacement() {
+    if (readOnly) return;
     _textPlacement = !_textPlacement;
     if (_textPlacement) {
       _clearPrediction();
@@ -450,7 +457,7 @@ class ViewerController extends ChangeNotifier {
       ),
     );
     await _sync!.connect();
-    _startEditSession();
+    if (!readOnly) _startEditSession();
     _refreshTileSourceListeners();
     SchedulerBinding.instance.addTimingsCallback(_onFrameTimings);
     notifyListeners();
@@ -626,7 +633,7 @@ class ViewerController extends ChangeNotifier {
   }
 
   void setTool(ViewerTool tool) {
-    if (_tool == tool) return;
+    if (readOnly || _tool == tool) return;
     if (_active != null) _commitActive();
     _clearPrediction();
     _predictor.clear();
@@ -655,6 +662,7 @@ class ViewerController extends ChangeNotifier {
     required String text,
     required double fontSize,
   }) {
+    if (readOnly) return;
     final value = text.trim();
     final store = _store;
     if (value.isEmpty || store == null) return;
@@ -690,6 +698,7 @@ class ViewerController extends ChangeNotifier {
     double fontSize = 14,
     int? color,
   }) {
+    if (readOnly) return;
     final value = text.trim();
     final store = _store;
     if (value.isEmpty || store == null) return;
@@ -718,7 +727,7 @@ class ViewerController extends ChangeNotifier {
   }
 
   void undo() {
-    if (_undoStack.isEmpty) return;
+    if (readOnly || _undoStack.isEmpty) return;
     final entry = _undoStack.removeLast();
     final store = _store;
     if (store == null) return;
@@ -770,6 +779,20 @@ class ViewerController extends ChangeNotifier {
         event.kind == PointerDeviceKind.invertedStylus;
     final isTouch = event.kind == PointerDeviceKind.touch;
     final isMouse = event.kind == PointerDeviceKind.mouse;
+
+    if (readOnly) {
+      if (isMouse) {
+        _beginMousePan(event.pointer, point);
+      } else if (isTouch) {
+        _touchPoints[event.pointer] = point;
+        if (_touchPoints.length >= 2) {
+          _beginPinch();
+        } else {
+          _beginPan(point);
+        }
+      }
+      return;
+    }
 
     if (_textPlacement) {
       if (isMouse && event.buttons & kSecondaryMouseButton != 0) {

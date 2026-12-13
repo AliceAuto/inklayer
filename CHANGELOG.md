@@ -15,6 +15,16 @@
 - 系统菜单 / 拖放打开
 - 更多真实手写笔设备的延迟与掌压验收
 
+## [0.4.39] - 2026-12-13
+
+### Added
+
+- `intent=view` 真正只读：通过只读链接打开时隐藏工具坞、不建立编辑会话、
+  不产生笔迹，只允许缩放/平移，并显示“只读”状态。
+- 跨设备链接的目标如果是本机类型或本机设备名，直接在本机打开，避免
+  `本机 → 服务端 → 本机` 的无意义往返。
+- 1 秒内相同 `(doc,page,target,intent)` 的重复链接去重，避免双击导致目标端重复打开。
+
 ## [0.4.38] - 2026-12-13
 
 ### Added
@@ -169,7 +179,8 @@
 - 机器可读协议契约与架构决策记录。
 - 坐标变换、笔迹几何、同步与烘焙测试基线。
 
-[Unreleased]: https://github.com/AliceAuto/vessel-pdf/compare/v0.4.38...HEAD
+[Unreleased]: https://github.com/AliceAuto/vessel-pdf/compare/v0.4.39...HEAD
+[0.4.39]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.39
 [0.4.38]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.38
 [0.4.37]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.37
 [0.4.36]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.36

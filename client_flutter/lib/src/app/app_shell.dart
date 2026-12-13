@@ -73,6 +73,8 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     'app.inklayer.flutter/deeplink',
   );
   OpenDocumentRequest? _pendingExternalOpen;
+  bool _readOnly = false;
+  final Map<String, DateTime> _recentLinks = <String, DateTime>{};
   ReleaseInfo? _updateInfo;
   String? _dismissedVersion;
   Timer? _updateTimer;
@@ -248,6 +250,14 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     _applyExternalOpen(request);
   }
 
+  bool _targetIsLocal(String target) {
+    if (target == 'local') return true;
+    final kind = deviceKindName();
+    if (target == kind || (target == 'pc' && kind == 'pc')) return true;
+    final client = _control?.clientId;
+    return client != null && client.toLowerCase() == target;
+  }
+
   void _applyExternalOpen(OpenDocumentRequest request) {
     if (!mounted) {
       _pendingExternalOpen = request;
@@ -258,7 +268,20 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
       return;
     }
     final target = (request.target ?? '').trim().toLowerCase();
-    if (target.isNotEmpty && target != 'local') {
+    final key =
+        '${request.docId}:${request.page}:$target:${request.intent ?? ''}';
+    final now = DateTime.now();
+    final previous = _recentLinks[key];
+    if (previous != null && now.difference(previous).inMilliseconds < 1000) {
+      return;
+    }
+    _recentLinks[key] = now;
+    if (_recentLinks.length > 32) {
+      _recentLinks.removeWhere(
+        (_, time) => now.difference(time).inSeconds > 10,
+      );
+    }
+    if (target.isNotEmpty && target != 'local' && !_targetIsLocal(target)) {
       _pendingExternalOpen = null;
       unawaited(_forwardExternalOpen(request, target));
       return;
@@ -383,6 +406,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
       _selectedDocId = request.docId;
       _requestedPage = request.page;
       _openRequestId = request.requestId;
+      _readOnly = request.intent == 'view';
     });
     final client = _client;
     if (client != null && request.requestId.isNotEmpty) {
@@ -449,6 +473,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
       _selectedDocId = docId;
       _requestedPage = null;
       _openRequestId = null;
+      _readOnly = false;
     });
     _scaffoldKey.currentState?.closeDrawer();
     widget.onOpenDoc?.call(docId);
@@ -523,11 +548,13 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
               _selectedDocId = null;
               _requestedPage = null;
               _openRequestId = null;
+              _readOnly = false;
             }),
             onUpdateAvailable: () => unawaited(_checkUpdate()),
             forceTouchPan: tablet,
             initialPage: _requestedPage,
             openRequestId: _openRequestId,
+            readOnly: _readOnly,
           );
 
     return PopScope(
