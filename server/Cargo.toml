@@ -38,7 +38,7 @@ sqlx = { version = "0.8", default-features = false, features = [
 ] }
 
 blake3 = "1"
-notify = "7"
+notify = "9"
 dashmap = "6"
 moka = { version = "0.12", features = ["sync"] }
 fs2 = "0.4"
