@@ -223,3 +223,38 @@ EDIT_BEGIN(doc_id)
 - 文件移动后 `doc_id` 命中；
 - 快照缺失但 PDF 有注释时的只读/导入策略；
 - `EDIT_END(flush=true)` 返回前 snapshot 已落盘。
+## 10. URI 入口：像 `onenote://`，但不是会话协议本身
+
+`onenote://...` 这类自定义 scheme 解决的是**操作系统/浏览器把用户带到哪个应用、哪个页面**。
+它适合做“打开/请求编辑”的入口，但不能替代 begin/end/lease 会话协议。
+
+建议同时提供三种入口：
+
+```text
+vesselpdf://open?doc=<64hex>&page=3&rect=x,y,w,h
+vesselpdf://edit?doc=<64hex>&page=3
+https://<server>/open?doc=<64hex>&page=3
+```
+
+- `vesselpdf://open`：本机已安装客户端时，直接打开文档和页码；
+- `vesselpdf://edit`：本机客户端打开后自动进入 `EDIT_BEGIN`；
+- `https://.../open`：浏览器/其他设备可点击的 web fallback，由服务端决定跳转或提示安装客户端。
+
+跨设备“让另一台的 Vessel PDF 打开并编辑”不应依赖自定义 scheme，因为 scheme 只在本机
+有注册。它仍应走服务端控制面：
+
+```http
+POST /api/v1/control/open
+{ "doc_id": "...", "page": 3, "target": "android", "intent": "edit" }
+```
+
+自定义 scheme 只携带 `doc_id`、页码、矩形、意图；**不要携带 token**。它也不是
+CRDT/快照的传输格式，session 状态仍由 HTTP/WS 协议维护。
+
+### 兼容策略
+
+- 生成的新链接统一使用 `vesselpdf://`；
+- 客户端同时接受历史 `inklayer://`，避免已复制到 Obsidian/笔记里的旧链接失效；
+- Windows 安装包、Android intent-filter、iOS URL Types 同时注册两个 scheme；
+- 服务端继续提供 `webRoute: /open` 作为浏览器 fallback。
+
