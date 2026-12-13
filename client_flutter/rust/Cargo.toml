@@ -12,7 +12,7 @@ flutter_rust_bridge = "=2.13.0"
 inklayer-core = { path = "../../inkcore" }
 anyhow = "1"
 parking_lot = "0.12"
-yrs = "0.18"
+yrs = "0.28"
 
 [workspace]
 
