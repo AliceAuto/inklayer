@@ -34,6 +34,7 @@ Vessel PDF 的核心是一个 **local-first 的 PDF 手写与批注引擎**，�
 | `GET /pages/{page}/tile` / `crop` | 页面瓦片与带注释裁剪 |
 | `WS /api/v1/docs/{id}/ws` | `inklayer.v1` CRDT 同步、实时笔迹、文档事件 |
 | `POST /api/v1/control/open` | 指定 `doc_id`、页码、目标设备唤起客户端 |
+| 编辑会话（草案） | begin/end、租约、缓存命中与快照复用，见 [edit-session-protocol.md](edit-session-protocol.md) |
 | `inklayer://` | 系统级深链 |
 | PDF 注释 | `/NM inklayer_v1_<uuidv7>`、`/AP` 外观流，任何阅读器可读 |
 

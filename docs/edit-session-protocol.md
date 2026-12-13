@@ -1,0 +1,225 @@
+# 编辑会话协议（草案）
+
+> 状态：**设计草案，尚未实现**。当前版本只有文档级 WebSocket 与
+> `POST /api/v1/control/open`，还没有显式的 begin/end/lease 会话。
+> 本文定义下一版要补的边界，避免把“打开文档”“开始编辑”“烘焙完成”混为一谈。
+
+## 1. 为什么要单独做编辑会话
+
+当前实现已经有两层状态：
+
+- `SyncHub.docs`：按 `doc_id` 的热缓存 `DocSlot`，包含 yrs `Doc`、`epoch`、`ink_rev`、订阅者；
+- SQLite `crdt_snapshots`：按 `doc_id` 持久化的完整 CRDT state。
+
+但没有明确的“这次编辑是谁、从什么时候开始、什么时候结束、结束时是否已经落盘”的协议。
+结果：
+
+- 控制面只能表达“打开某页”，不能表达“请求编辑并等待开始/结束”；
+- 客户端断开后，只能等 3–10 秒防抖自然烘焙，没有确定性的结束确认；
+- 缓存驱逐只看 WebSocket 订阅者，无法表达一个正在编辑但暂时离线的会话；
+- PDF 烘焙是投影，不能从 PDF 反推所有层信息，必须依赖 CRDT 快照。
+
+## 2. 术语
+
+| 术语 | 含义 |
+| --- | --- |
+| 打开 / view | 客户端拿到 manifest、瓦片和只读快照，不产生写入 |
+| 编辑 / edit | 客户端获得 `session_id`，可以发送 CRDT update |
+| 会话 / session | 一个客户端对一份文档的一次编辑生命周期 |
+| 快照 / snapshot | 按 `doc_id` 持久化的完整 CRDT state |
+| 烘焙 / bake | 把 CRDT 投影成 PDF 注释，写回 PDF 文件 |
+| `doc_id` | 内嵌在 `/Info /InkLayerDocId` 的稳定文档身份，跨移动/重命名/增量烘焙不变 |
+
+## 3. 状态机
+
+```text
+                 EDIT_BEGIN
+   [closed] ─────────────────▶ [granted]
+                                  │ 首个本地 UPDATE
+                                  ▼
+                               [editing]
+                                  │ EDIT_END / 断线超时 / 空闲超时
+                                  ▼
+                               [closing] ──flush+bake+snapshot──▶ [closed]
+```
+
+- `granted`：服务端已分配会话、返回 state vector，但还没有收到本地修改。
+- `editing`：收到该会话的第一条成功 `UPDATE` 后进入；这才是“开始编辑”。
+- `closing`：停止接受新 update，执行最终同步、flush、snapshot。
+- `expired`：租约过期；按 closing 流程兜底。
+- `invalidated`：文件被替换、`doc_id` 变化或权限撤销；客户端必须重新打开。
+- 多客户端可以同时处于 `editing`。这是 CRDT 协作，不是互斥锁；会话不是“文档锁”。
+
+## 4. 逻辑消息
+
+### EDIT_BEGIN
+
+```json
+{
+  "doc_id": "<64 hex>",
+  "client_id": "device-...",
+  "mode": "edit",
+  "base_state_vector": "<base64, optional>"
+}
+```
+
+响应：
+
+```json
+{
+  "session_id": "uuidv7",
+  "lease_ms": 45000,
+  "doc_id": "<64 hex>",
+  "epoch": 27,
+  "ink_rev": 116,
+  "state_vector": "<base64>",
+  "snapshot_version": 12,
+  "page_count": 1,
+  "cache": "hot|hydrated|new"
+}
+```
+
+`cache` 明确告诉客户端这次是否命中了服务端热对象/快照，便于诊断和指标。
+
+### EDIT_HEARTBEAT
+
+```json
+{ "session_id": "uuidv7" }
+```
+
+服务端刷新租约。建议客户端每 10–15 秒一次；45 秒无心跳视为过期。
+
+### EDIT_END
+
+```json
+{ "session_id": "uuidv7", "flush": true }
+```
+
+响应：
+
+```json
+{
+  "session_id": "uuidv7",
+  "ink_rev": 117,
+  "epoch": 27,
+  "snapshot_version": 13,
+  "flushed": true
+}
+```
+
+`flush=true` 表示服务端已等待 bake 完成并把 CRDT snapshot 写入 SQLite；
+客户端只有收到这个响应才能认为“结束编辑且已落盘”。
+
+### 可选：EDIT_STATE 事件
+
+服务端可向同一文档的其他会话广播 `editing/idle/ended` 状态（不含笔画内容），
+用于 presence 或“另一台设备正在编辑”的提示。
+
+## 5. 控制面请求编辑
+
+现有 `POST /api/v1/control/open` 只表达“打开”：
+
+```json
+{ "doc_id": "...", "page": 3, "target": "android" }
+```
+
+建议扩展为可表达意图：
+
+```json
+{
+  "request_id": "uuid",
+  "doc_id": "...",
+  "page": 3,
+  "target": "android",
+  "intent": "edit"
+}
+```
+
+客户端收到后：
+
+1. 打开文档；
+2. 自动 `EDIT_BEGIN`；
+3. 上报 `EDIT_STARTED`（含 `session_id`）；
+4. 结束编辑时上报 `EDIT_ENDED`（含 `ink_rev`/`epoch`）。
+
+请求方（Obsidian 插件/脚本）可以通过 `GET /api/v1/control/requests/{request_id}`
+查询 `queued/delivered/opened/editing/ended/expired`，而不是只拿到“已投递”。
+
+## 6. 非 PDF 数据与缓存
+
+### 6.1 PDF 是投影，不是完整状态
+
+烘焙后的 PDF 保存的是可见结果：注释 ID（`/NM`）、几何、颜色、外观流。
+它**不完整保存**：
+
+- tombstone（哪些笔画被擦除）；
+- author、created、pressure/time 采样；
+- 精确 tool/width 语义（可能只能从 `/AP` 推断）；
+- 未来可能出现的层、分组、链接。
+
+所以不能从 PDF 反推完整 CRDT。权威状态必须是 `crdt_snapshots`。
+
+### 6.2 缓存命中
+
+```text
+EDIT_BEGIN(doc_id)
+   │
+   ├─ SyncHub.docs 命中 doc_id ──▶ hot，复用 DocSlot/state vector
+   │
+   ├─ 未命中，crdt_snapshots 有记录 ──▶ hydrate，复用 snapshot
+   │
+   └─ 都没有 ──▶ new（需要决定是否从 PDF 注释导入）
+```
+
+缓存键是 `doc_id`，不是路径；因此移动/重命名 PDF 仍然命中。路径通过
+`doc_aliases` 维护。
+
+- `snapshot_version` 每次成功保存快照递增；`state_vector` 用来做增量同步。
+- `epoch` 只在外部内容变化时递增；增量烘焙不递增。
+- 热对象驱逐条件应加入“无活跃会话、无订阅者、无 pending bake”。
+
+### 6.3 快照缺失但 PDF 已有注释
+
+这是最危险的恢复场景。建议策略：
+
+- 默认返回 `SNAPSHOT_MISSING`，允许只读打开，不静默用空 CRDT 重新烘焙；
+- 管理员显式执行 `POST /api/v1/docs/{id}/import-annotations`，按 `/NM` 导入为
+  最小可编辑笔画（tool/width/color 使用合理默认值），并标记 `adopted=true`；
+- 导入是有损的，必须在响应/日志中说明丢失了哪些元数据。
+
+### 6.4 外部修改
+
+- 外部保存改变内容 → `epoch += 1`，保留 CRDT，reconcile 重新补齐被外部工具丢掉的注释；
+- 文件被替换成不同 `doc_id` → 旧会话 `invalidated`，旧快照保留用于恢复；
+- 文件移动/重命名 → `doc_id` 不变，更新 alias，热缓存命中。
+
+## 7. 与当前代码的对应关系
+
+| 能力 | 当前状态 |
+| --- | --- |
+| `doc_id` 稳定身份 | 已实现（`/Info /InkLayerDocId`） |
+| 热缓存 `DocSlot` | 已实现（`SyncHub.docs`） |
+| CRDT snapshot | 已实现（`crdt_snapshots`，烘焙后保存） |
+| 外部修改 reconcile | 已实现（`epoch` + watcher） |
+| 显式 session begin/end | **未实现** |
+| 会话租约/心跳/过期 | **未实现** |
+| 控制请求状态查询 | **未实现** |
+| 快照缺失导入策略 | **未实现** |
+
+## 8. 兼容与落地顺序
+
+1. 先加 HTTP session API（不改 Wire Protocol），客户端在打开文档后调用；
+2. `EDIT_END(flush=true)` 复用现有 `hub.flush` + snapshot，保证结束语义；
+3. 控制面增加 `request_id` 与状态查询，插件可选使用；
+4. 再评估是否把 session 帧并入 `inklayer.v1`，需要协议版本号与旧客户端降级；
+5. 最后做快照缺失导入与 sidecar 导出。
+
+## 9. 测试清单
+
+- 两个客户端同时编辑同一文档，各自 begin/end，CRDT 收敛；
+- 编辑中断线，租约过期后自动 flush，快照可恢复；
+- 热缓存命中 vs SQLite hydrate vs 全新对象；
+- 外部修改后 `epoch` 变化、注释 reconcile、会话不丢；
+- 文件移动后 `doc_id` 命中；
+- 快照缺失但 PDF 有注释时的只读/导入策略；
+- `EDIT_END(flush=true)` 返回前 snapshot 已落盘。

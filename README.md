@@ -141,6 +141,7 @@ flutter run -d windows \
 | --- | --- |
 | [docs/getting-started.md](docs/getting-started.md) | 首次部署、目录结构、第一条笔迹 |
 | [docs/engine.md](docs/engine.md) | 引擎边界、集成表面、参考实现与扩展方式 |
+| [docs/edit-session-protocol.md](docs/edit-session-protocol.md) | 编辑会话 begin/end、租约、缓存与快照（草案） |
 | [docs/self-hosting.md](docs/self-hosting.md) | TLS 反代、备份、升级、更新通道 |
 | [docs/configuration.md](docs/configuration.md) | 全部环境变量与默认值 |
 | [docs/client-builds.md](docs/client-builds.md) | Windows / Android / iOS 构建、签名、FFI 重生成 |
