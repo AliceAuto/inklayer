@@ -32,6 +32,7 @@
                 <action android:name="android.intent.action.VIEW"/>
                 <category android:name="android.intent.category.DEFAULT"/>
                 <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="vesselpdf" android:host="open"/>
                 <data android:scheme="inklayer" android:host="open"/>
             </intent-filter>
         </activity>

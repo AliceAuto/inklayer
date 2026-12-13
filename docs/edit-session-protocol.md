@@ -1,8 +1,8 @@
 # 编辑会话协议（草案）
 
-> 状态：**设计草案，尚未实现**。当前版本只有文档级 WebSocket 与
-> `POST /api/v1/control/open`，还没有显式的 begin/end/lease 会话。
-> 本文定义下一版要补的边界，避免把“打开文档”“开始编辑”“烘焙完成”混为一谈。
+> 状态：**HTTP 部分已实现，完整 Wire/控制面仍在设计**。
+> 当前已有 `POST /api/v1/docs/{id}/sessions`、heartbeat、`end?flush=1`；
+> 控制请求状态查询、`/edit` 签名链接与快照缺失导入仍未实现。
 
 ## 1. 为什么要单独做编辑会话
 
@@ -72,14 +72,10 @@
   "doc_id": "<64 hex>",
   "epoch": 27,
   "ink_rev": 116,
-  "state_vector": "<base64>",
-  "snapshot_version": 12,
-  "page_count": 1,
-  "cache": "hot|hydrated|new"
+  "state_vector": "<base64>"
 }
 ```
 
-`cache` 明确告诉客户端这次是否命中了服务端热对象/快照，便于诊断和指标。
 
 ### EDIT_HEARTBEAT
 
@@ -102,7 +98,6 @@
   "session_id": "uuidv7",
   "ink_rev": 117,
   "epoch": 27,
-  "snapshot_version": 13,
   "flushed": true
 }
 ```
@@ -201,16 +196,16 @@ EDIT_BEGIN(doc_id)
 | 热缓存 `DocSlot` | 已实现（`SyncHub.docs`） |
 | CRDT snapshot | 已实现（`crdt_snapshots`，烘焙后保存） |
 | 外部修改 reconcile | 已实现（`epoch` + watcher） |
-| 显式 session begin/end | **未实现** |
-| 会话租约/心跳/过期 | **未实现** |
+| 显式 session begin/end | 已实现（HTTP，`flush` 后返回） |
+| 会话租约/心跳/过期 | 已实现（45 s TTL，过期后台 flush） |
 | 控制请求状态查询 | **未实现** |
 | 快照缺失导入策略 | **未实现** |
 
 ## 8. 兼容与落地顺序
 
-1. 先加 HTTP session API（不改 Wire Protocol），客户端在打开文档后调用；
-2. `EDIT_END(flush=true)` 复用现有 `hub.flush` + snapshot，保证结束语义；
-3. 控制面增加 `request_id` 与状态查询，插件可选使用；
+1. ✅ HTTP session API（不改 Wire Protocol），客户端打开文档后调用；
+2. ✅ `EDIT_END(flush=true)` 复用 `hub.flush` + snapshot；
+3. 控制面增加 `request_id` 状态查询，插件可选使用；
 4. 再评估是否把 session 帧并入 `inklayer.v1`，需要协议版本号与旧客户端降级；
 5. 最后做快照缺失导入与 sidecar 导出。
 
@@ -312,10 +307,9 @@ OneNote 的链接模型可以借鉴：本地用 `onenote://`，云端用 HTTPS�
 
 ### 当前实现状态
 
-- 已有 `inklayer://open` 自定义 scheme；
-- 还没有 `vesselpdf://` 双注册；
-- 服务端契约已有 `webRoute: "/open"`，但还没有实现 `/open` landing；
-- 还没有 `/edit` 签名链接。
+- 已支持 `vesselpdf://` 规范 scheme，并兼容旧 `inklayer://`；
+- 已实现 `GET /open` landing（尝试唤起客户端并提供下载 fallback）；
+- 还没有 `/edit` 签名链接与控制请求状态查询。
 
 这三项是下一阶段的集成工作，不应塞进 CRDT 或编辑会话状态机里。
 

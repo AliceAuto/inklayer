@@ -18,7 +18,7 @@ TLS、pdfium、备份、升级和更新通道。
 
 ## 控制面与资源面是两件事
 
-InkLayer 的“召唤”走的是**控制面**，不需要移动 PDF：
+Vessel PDF 的“召唤”走的是**控制面**，不需要移动 PDF：
 
 ```text
 Obsidian 插件 / 控制请求
@@ -129,7 +129,7 @@ curl -s http://127.0.0.1:7801/api/v1/health
 
 ```bash
 # Flutter 通道（Windows 安装包 + Android APK）
-node scripts/publish-flutter-release.mjs 0.4.34 --notes "..."
+node scripts/publish-flutter-release.mjs 0.4.35 --notes "..."
 
 # Tauri / Web 通道
 node scripts/publish-release.mjs 0.2.1 --notes "..."

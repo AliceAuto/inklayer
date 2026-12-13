@@ -24,7 +24,9 @@ export function parseDeepLink(input: string): DeepLink | null {
   // `inklayer://open?...` yields host="open", while Android WebView yields
   // host="" and pathname="//open". Accept both forms.
   const nativeAction = url.host || url.pathname.replace(/^\/+/, "").split("/")[0];
-  const isNative = url.protocol === "inklayer:" && nativeAction === "open";
+  const isNative =
+    (url.protocol === "vesselpdf:" || url.protocol === "inklayer:") &&
+    nativeAction === "open";
   const isWeb = url.pathname === "/open" && (url.protocol === "http:" || url.protocol === "https:");
   if (!isNative && !isWeb) {
     return null;

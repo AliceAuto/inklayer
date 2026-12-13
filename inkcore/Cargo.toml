@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
 rust-version = "1.85"
-description = "Shared ink model and CRDT schema for InkLayer"
+description = "Shared ink model and CRDT schema for Vessel PDF"
 
 [dependencies]
 yrs = "0.18"

@@ -38,7 +38,7 @@ export function renderProtocolModule(protocol) {
 // Generator: scripts/gen-protocol.mjs
 // Verify:    node scripts/contracts-check.mjs
 //
-// This module is the TypeScript projection of the InkLayer wire/CRDT contract.
+// This module is the TypeScript projection of the Vessel PDF wire/CRDT contract.
 // Import constants from here; never duplicate numeric literals in feature code.
 
 export const PROTOCOL = ${json} as const;

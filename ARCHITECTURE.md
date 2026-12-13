@@ -1,6 +1,6 @@
 # Vessel PDF — 架构契约（Phase 1）
 
-> **产品代号**：Vessel PDF / `inklayer://`
+> **产品名**：Vessel PDF / `vesselpdf://`（兼容 `inklayer://`）
 > **仓库名**：Vessel PDF
 > **文档状态**：Frozen for Phase 2/3/4 implementation
 > **协议版本**：`inklayer.v1`（Wire `IK` v1，CRDT schema v1，Appearance `inklayer_v1_*`）
@@ -955,7 +955,7 @@ URL 带 `?e=<当前 epoch>` 时返回 `Cache-Control: public, max-age=31536000, 
 服务端不生成链接，客户端套索导出时按下述模板拼装：
 
 ```
-[![手写批注 P.{page}]({server_url}/api/v1/docs/{doc_id}/crop?page={page}&rect={x},{y},{w},{h})](inklayer://open?doc={doc_id}&page={page}&rect={x},{y},{w},{h})
+[![手写批注 P.{page}]({server_url}/api/v1/docs/{doc_id}/crop?page={page}&rect={x},{y},{w},{h})](vesselpdf://open?doc={doc_id}&page={page}&rect={x},{y},{w},{h})
 ```
 
 - `rect` 保留 2 位小数（pt）。
@@ -967,11 +967,11 @@ URL 带 `?e=<当前 epoch>` 时返回 `Cache-Control: public, max-age=31536000, 
 `GET /open?doc=<id>&page=<p>&rect=<x,y,w,h>[&strokes=<csv>]`
 
 - 静态 Web 客户端（Phase 3）解析 query → `DeepLinkRouter`。
-- Tauri 客户端由 `inklayer://` 直接交给深链接插件，Web 路由仅作为浏览器降级入口。
+- Tauri 客户端由 `vesselpdf://` 直接交给深链接插件，兼容旧 `inklayer://`，Web 路由仅作为浏览器降级入口。
 
 ### 11.9 深链接唤醒与聚焦动画契约（铁律 6）
 
-**URI**：`inklayer://open?doc={doc_id}&page={page}&rect={x,y,w,h}&strokes={comma-separated-ids}`
+**URI**：`vesselpdf://open?doc={doc_id}&page={page}&rect={x,y,w,h}&strokes={comma-separated-ids}`（兼容旧 `inklayer://`）
 
 | 参数 | 必需 | 校验 | 语义 |
 | --- | --- | --- | --- |
@@ -1236,7 +1236,7 @@ Vessel PDF/
 │  │  ├─ sync/StrokeStore.ts           # strokes/tombstones 视图
 │  │  ├─ sync/frames.ts                # IK v1 编解码（与 contracts 对齐）
 │  │  ├─ pdf/TileSource.ts             # manifest / 视口瓦片 + LRU
-│  │  ├─ deeplink/DeepLinkRouter.ts    # inklayer:// + /open 解析
+│  │  ├─ deeplink/DeepLinkRouter.ts    # vesselpdf:// + legacy + /open 解析
 │  │  ├─ deeplink/ViewportFocusAnimator.ts
 │  │  ├─ platform/tauri.ts             # 深链接 / 单实例桥
 │  │  ├─ ui/App.tsx                    # 文档选择 / 工具栏 / 状态

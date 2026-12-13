@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Generated wire/CRDT contract constants for InkLayer (source: contracts/protocol.json)",
+  "description": "Generated wire/CRDT contract constants for Vessel PDF (source: contracts/protocol.json)",
   "main": "./src/index.ts",
   "types": "./src/index.ts",
   "exports": {

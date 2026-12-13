@@ -3,7 +3,7 @@
 // Generator: scripts/gen-protocol.mjs
 // Verify:    node scripts/contracts-check.mjs
 //
-// This module is the TypeScript projection of the InkLayer wire/CRDT contract.
+// This module is the TypeScript projection of the Vessel PDF wire/CRDT contract.
 // Import constants from here; never duplicate numeric literals in feature code.
 
 export const PROTOCOL = {
@@ -297,11 +297,12 @@ export const PROTOCOL = {
     "maxDocsPageSize": 200
   },
   "deeplink": {
-    "scheme": "inklayer",
+    "scheme": "vesselpdf",
     "host": "open",
     "highlightMs": 1800,
     "paddingRatio": 0.15,
-    "webRoute": "/open"
+    "webRoute": "/open",
+    "legacyScheme": "inklayer"
   },
   "api": {
     "basePath": "/api/v1",

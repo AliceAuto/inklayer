@@ -1,4 +1,4 @@
-# Put InkLayer behind TLS. Keep the service bound to localhost in compose and
+# Put Vessel PDF behind TLS. Keep the service bound to localhost in compose and
 # point Caddy at it. WebSocket upgrades pass through automatically.
 inklayer.example.com {
     encode zstd gzip

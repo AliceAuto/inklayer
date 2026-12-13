@@ -1,7 +1,7 @@
 [package]
 name = "inklayer-desktop"
 version = "0.2.1"
-description = "InkLayer Tauri 2.0 desktop and mobile shell"
+description = "Vessel PDF Tauri 2.0 desktop and mobile shell"
 edition = "2021"
 rust-version = "1.85"
 

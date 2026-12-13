@@ -83,7 +83,7 @@ describe("SpatialTools", () => {
     });
     expect(link).toContain("https://ink.example.com/api/v1/docs/");
     expect(link).toContain("rect=10.12,20.46,30.00,40.00");
-    expect(link).toContain("inklayer://open?doc=");
+    expect(link).toContain("vesselpdf://open?doc=");
     expect(link.startsWith("[![手写批注 P.3](")).toBe(true);
   });
 });

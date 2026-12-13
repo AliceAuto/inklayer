@@ -17,7 +17,8 @@ constexpr ULONG_PTR kDeepLinkCopyDataId = 0x494C4B31;  // "ILK1"
 
 std::string FindDeepLink(const std::vector<std::string>& arguments) {
   for (const auto& argument : arguments) {
-    if (argument.rfind("inklayer://", 0) == 0) {
+    if (argument.rfind("vesselpdf://", 0) == 0 ||
+        argument.rfind("inklayer://", 0) == 0) {
       return argument;
     }
   }

@@ -17,7 +17,8 @@ Obsidian（PDF.js）、Acrobat、Preview 无需插件即可查看带笔锋的批
 > **命名说明**：产品名是 **Vessel PDF**。为兼容已经烘焙的 PDF、既有客户端、
 > Android applicationId、深链和更新通道，内部仍保留历史 `inklayer` 前缀：
 > `/NM inklayer_v1_*`、`InkLayerDocId`/`InkLayerRev`、`inklayer.v1`、
-> `inklayer://`、`app.inklayer.flutter` 与 Rust crate 名。它们不是用户可见品牌。
+> `app.inklayer.flutter` 与 Rust crate 名。它们不是用户可见品牌。
+> 深链的规范 scheme 是 `vesselpdf://`，`inklayer://` 仅作为旧链接兼容。
 
 ---
 
@@ -40,7 +41,7 @@ Obsidian（PDF.js）、Acrobat、Preview 无需插件即可查看带笔锋的批
 | 文本 | 点击空白插入、点击已有文本编辑，可撤销，进入 CRDT 并烘焙进 PDF |
 | 低延迟 | 常加速度 Kalman 预测 + PID 前导控制 + 曲率限幅 + 端侧自校准 |
 | 按需渲染 | 512px WebP 瓦片、透明 PNG/WebP 裁剪，不下载整本 PDF |
-| 跨设备唤起 | `POST /api/v1/control/open` 或 `inklayer://` 深链，精确到 PDF 页码 |
+| 跨设备唤起 | `POST /api/v1/control/open`、`vesselpdf://` 深链或 `/open` HTTPS 链接，精确到 PDF 页码 |
 | 自托管更新 | 服务端扫描版本通道，客户端内更新横幅；也提供 GitHub Releases |
 | 可审计 | 架构契约、Wire Protocol、ADR、故障恢复矩阵全部在仓库内 |
 
@@ -189,7 +190,7 @@ CI 在 [.github/workflows/verify.yml](.github/workflows/verify.yml) 中执行同
 
 ## 状态
 
-当前 **MVP 0.4.34**：Flutter 客户端已覆盖连接、文档库、PDF 瓦片、压感书写、
+当前 **MVP 0.4.35**：Flutter 客户端已覆盖连接、文档库、PDF 瓦片、压感书写、
 橡皮/撤销、文本、CRDT 同步、跨设备按页打开、端侧预测自校准与自托管更新。
 
 已知限制：

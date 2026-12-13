@@ -66,14 +66,16 @@ void main() {
       });
       expect(request?.rect, <double>[10, 20, 100, 80]);
     });
-    test('parses a native inklayer:// open URI', () {
-      final request = OpenDocumentRequest.tryParseLink(
-        'inklayer://open?doc=$doc&page=4&source=obsidian',
-      );
-      expect(request, isNotNull);
-      expect(request!.docId, doc);
-      expect(request.page, 4);
-      expect(request.source, 'obsidian');
+    test('parses canonical and legacy native open URIs', () {
+      for (final scheme in <String>['vesselpdf', 'inklayer']) {
+        final request = OpenDocumentRequest.tryParseLink(
+          '$scheme://open?doc=$doc&page=4&source=obsidian',
+        );
+        expect(request, isNotNull);
+        expect(request!.docId, doc);
+        expect(request.page, 4);
+        expect(request.source, 'obsidian');
+      }
 
       expect(
         OpenDocumentRequest.tryParseLink('https://example.com/open?doc=$doc'),

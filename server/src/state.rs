@@ -4,6 +4,7 @@ use crate::config::Config;
 use crate::control::ControlHub;
 use crate::doc_index;
 use crate::render_pool::RenderPool;
+use crate::sessions::{SessionHub, SESSION_TTL};
 use crate::store::db;
 use crate::sync_hub::SyncHub;
 use crate::watcher_guard::{self, WatcherGuard};
@@ -17,6 +18,7 @@ pub struct AppState {
     pub pool: SqlitePool,
     pub hub: Arc<SyncHub>,
     pub control: ControlHub,
+    pub sessions: SessionHub,
     pub render: Arc<RenderPool>,
     pub guard: Arc<WatcherGuard>,
     pub started_at: Instant,
@@ -53,6 +55,7 @@ impl AppState {
             pool: pool.clone(),
             hub: hub.clone(),
             control: ControlHub::new(),
+            sessions: SessionHub::new(),
             render,
             guard,
             started_at: Instant::now(),
@@ -122,6 +125,39 @@ impl AppState {
             loop {
                 ticker.tick().await;
                 poll_state.hub.poll_once().await;
+            }
+        });
+
+        // Expired edit sessions are flushed in the background. A client that
+        // exits without EDIT_END still gets its last strokes baked and
+        // snapshotted; the 3–10 s debounce alone cannot confirm completion.
+        let session_state = state.clone();
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(std::time::Duration::from_secs(15));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                ticker.tick().await;
+                for session in session_state.sessions.expired(SESSION_TTL) {
+                    match session_state.hub.flush(&session.doc_id, true).await {
+                        Ok(meta) => {
+                            session_state.sessions.remove(&session.session_id);
+                            tracing::info!(
+                                doc_id = %session.doc_id,
+                                session_id = %session.session_id,
+                                ink_rev = meta.ink_rev,
+                                "expired edit session flushed"
+                            );
+                        }
+                        Err(error) => {
+                            tracing::warn!(
+                                doc_id = %session.doc_id,
+                                session_id = %session.session_id,
+                                %error,
+                                "failed to flush expired edit session"
+                            );
+                        }
+                    }
+                }
             }
         });
 

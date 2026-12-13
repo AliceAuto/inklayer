@@ -179,6 +179,8 @@ class ViewerController extends ChangeNotifier {
   TileSource? _tileSource;
   SyncController? _sync;
   InkStore? _store;
+  String? _editSessionId;
+  Timer? _sessionHeartbeat;
 
   SyncStatus _status = SyncStatus.offline;
   String? _error;
@@ -435,9 +437,63 @@ class ViewerController extends ChangeNotifier {
       ),
     );
     await _sync!.connect();
+    _startEditSession();
     _refreshTileSourceListeners();
     SchedulerBinding.instance.addTimingsCallback(_onFrameTimings);
     notifyListeners();
+  }
+
+  void _startEditSession() {
+    unawaited(() async {
+      try {
+        final session = await api.beginSession(docId, clientId: author);
+        if (_disposed) {
+          try {
+            await api.endSession(session.sessionId);
+          } catch (_) {
+            // Best-effort cleanup; the server lease expires anyway.
+          }
+          return;
+        }
+        _editSessionId = session.sessionId;
+        _sessionHeartbeat?.cancel();
+        _sessionHeartbeat = Timer.periodic(const Duration(seconds: 15), (_) {
+          final id = _editSessionId;
+          if (id != null) unawaited(_heartbeatEditSession(id));
+        });
+      } catch (error) {
+        // Older servers do not expose sessions yet; drawing must still work.
+        debugPrint('edit session begin skipped: $error');
+      }
+    }());
+  }
+
+  Future<void> _heartbeatEditSession(String sessionId) async {
+    try {
+      await api.heartbeatSession(sessionId);
+    } catch (error) {
+      if (error is ApiException && error.statusCode == 404) {
+        _sessionHeartbeat?.cancel();
+        _sessionHeartbeat = null;
+        if (_editSessionId == sessionId) _editSessionId = null;
+      }
+      debugPrint('edit session heartbeat failed: $error');
+    }
+  }
+
+  void _endEditSession() {
+    _sessionHeartbeat?.cancel();
+    _sessionHeartbeat = null;
+    final id = _editSessionId;
+    _editSessionId = null;
+    if (id == null) return;
+    unawaited(() async {
+      try {
+        await api.endSession(id, flush: true);
+      } catch (error) {
+        debugPrint('edit session end failed: $error');
+      }
+    }());
   }
 
   void _refreshTileSourceListeners() {
@@ -1529,6 +1585,7 @@ class ViewerController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _endEditSession();
     SchedulerBinding.instance.removeTimingsCallback(_onFrameTimings);
     _predictor.clear();
     _persistTimer?.cancel();

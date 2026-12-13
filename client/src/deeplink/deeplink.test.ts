@@ -9,7 +9,7 @@ const STROKE = "0193a1f2-7c4d-7e8a-9b1c-2d3e4f5a6b7c";
 describe("deep links", () => {
   it("parses the native scheme", () => {
     const link = parseDeepLink(
-      `inklayer://open?doc=${DOC}&page=3&rect=10,20,30,40&strokes=${STROKE}`,
+      `vesselpdf://open?doc=${DOC}&page=3&rect=10,20,30,40&strokes=${STROKE}`,
     );
     expect(link).not.toBeNull();
     expect(link?.doc).toBe(DOC);
@@ -25,7 +25,7 @@ describe("deep links", () => {
   });
 
   it("accepts the Android WebView path form", () => {
-    const link = parseDeepLink(`inklayer://open?doc=${DOC}&page=4`);
+    const link = parseDeepLink(`vesselpdf://open?doc=${DOC}&page=4`);
     expect(link?.page).toBe(4);
     const bare = parseDeepLink(`inklayer:open?doc=${DOC}&page=5`);
     expect(bare?.page).toBe(5);
@@ -33,7 +33,7 @@ describe("deep links", () => {
 
   it("rejects malformed doc ids and rects", () => {
     expect(parseDeepLink("inklayer://open?doc=nope&page=1")).toBeNull();
-    const link = parseDeepLink(`inklayer://open?doc=${DOC}&page=1&rect=1,2,-3,4`);
+    const link = parseDeepLink(`vesselpdf://open?doc=${DOC}&page=1&rect=1,2,-3,4`);
     expect(link?.rect).toBeNull();
   });
 });

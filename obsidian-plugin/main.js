@@ -88,7 +88,7 @@ function describeError(error) {
   return text && text !== "[object Object]" ? text : "未知错误";
 }
 
-class InkLayerPdfSyncPlugin extends Plugin {
+class VesselPdfSyncPlugin extends Plugin {
   async onload() {
     await this.loadSettings();
     this.target = null;
@@ -98,7 +98,7 @@ class InkLayerPdfSyncPlugin extends Plugin {
     // view -> header action element, so the button can be removed on unload.
     this.remoteButtons = new Map();
 
-    this.addSettingTab(new InkLayerPdfSyncSettingTab(this.app, this));
+    this.addSettingTab(new VesselPdfSyncSettingTab(this.app, this));
     this.addCommand({
       id: "refresh-active-pdf",
       name: "刷新当前 PDF",
@@ -564,7 +564,7 @@ class InkLayerPdfSyncPlugin extends Plugin {
   }
 }
 
-class InkLayerPdfSyncSettingTab extends PluginSettingTab {
+class VesselPdfSyncSettingTab extends PluginSettingTab {
   constructor(app, plugin) {
     super(app, plugin);
     this.plugin = plugin;
@@ -637,4 +637,4 @@ class InkLayerPdfSyncSettingTab extends PluginSettingTab {
   }
 }
 
-module.exports = InkLayerPdfSyncPlugin;
+module.exports = VesselPdfSyncPlugin;

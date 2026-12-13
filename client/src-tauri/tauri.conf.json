@@ -50,13 +50,15 @@
     "deep-link": {
       "desktop": {
         "schemes": [
+          "vesselpdf",
           "inklayer"
         ]
       },
       "mobile": [
         {
           "scheme": [
-            "inklayer"
+            "vesselpdf",
+          "inklayer"
           ],
           "host": "open"
         }

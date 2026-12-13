@@ -239,7 +239,7 @@ pub fn append(
     if !info_dict.has(b"Producer") {
         info_dict.set(
             "Producer",
-            Object::String(b"InkLayer".to_vec(), lopdf::StringFormat::Literal),
+            Object::String(b"Vessel PDF".to_vec(), lopdf::StringFormat::Literal),
         );
     }
     let info_ref = match info_id {
@@ -358,7 +358,7 @@ pub fn scan_ink_annotations(doc: &Document) -> Vec<ExistingAnnotation> {
     out
 }
 
-/// Remove every InkLayer annotation from a document object (used by compaction).
+/// Remove every Vessel PDF annotation from a document object (used by compaction).
 pub fn strip_ink_annotations(doc: &mut Document) -> Result<usize, lopdf::Error> {
     let pages: Vec<ObjectId> = doc.get_pages().into_values().collect();
     let mut removed = 0usize;

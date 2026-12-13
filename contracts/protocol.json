@@ -289,11 +289,12 @@
     "maxDocsPageSize": 200
   },
   "deeplink": {
-    "scheme": "inklayer",
+    "scheme": "vesselpdf",
     "host": "open",
     "highlightMs": 1800,
     "paddingRatio": 0.15,
-    "webRoute": "/open"
+    "webRoute": "/open",
+    "legacyScheme": "inklayer"
   },
   "api": {
     "basePath": "/api/v1",

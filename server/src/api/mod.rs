@@ -1,7 +1,9 @@
 pub mod crop;
 pub mod docs;
 pub mod health;
+pub mod open_page;
 pub mod releases;
+pub mod sessions;
 pub mod tiles;
 
 use crate::error::ApiError;
@@ -19,6 +21,7 @@ use tower_http::trace::TraceLayer;
 pub fn router(state: Arc<AppState>) -> Router {
     let router = Router::new()
         .route("/api/v1/health", get(health::health))
+        .route("/open", get(open_page::open))
         .route("/api/v1/docs", get(docs::list))
         .route("/api/v1/docs/scan", axum::routing::post(docs::scan))
         .route("/api/v1/docs/by-path", get(docs::by_path))
@@ -37,6 +40,15 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/v1/docs/{doc_id}/pages/{page}/tile", get(tiles::tile))
         .route("/api/v1/docs/{doc_id}/crop", get(crop::crop))
         .route("/api/v1/docs/{doc_id}/ws", get(crate::ws::handler))
+        .route(
+            "/api/v1/docs/{doc_id}/sessions",
+            get(sessions::list).post(sessions::create),
+        )
+        .route(
+            "/api/v1/sessions/{session_id}/heartbeat",
+            post(sessions::heartbeat),
+        )
+        .route("/api/v1/sessions/{session_id}/end", post(sessions::end))
         .route("/api/v1/control/open", post(crate::control::open))
         .route("/api/v1/control/ws", get(crate::control::ws))
         .route("/api/v1/control/clients", get(crate::control::clients))
@@ -77,7 +89,10 @@ async fn require_token(
     request: Request,
     next: Next,
 ) -> Response {
-    if request.uri().path() == "/api/v1/health" || request.method() == axum::http::Method::OPTIONS {
+    if request.uri().path() == "/api/v1/health"
+        || request.uri().path() == "/open"
+        || request.method() == axum::http::Method::OPTIONS
+    {
         return next.run(request).await;
     }
     let provided = extract_token(request.headers(), request.uri().query());

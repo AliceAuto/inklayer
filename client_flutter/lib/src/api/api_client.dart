@@ -17,7 +17,42 @@ class ApiException implements Exception {
   String toString() => message;
 }
 
-/// InkLayer HTTP 客户端。
+/// One explicit edit-session lease returned by the engine.
+class EditSession {
+  const EditSession({
+    required this.sessionId,
+    required this.docId,
+    required this.epoch,
+    required this.inkRev,
+    required this.leaseMs,
+    required this.stateVector,
+  });
+
+  final String sessionId;
+  final String docId;
+  final int epoch;
+  final int inkRev;
+  final int leaseMs;
+  final String stateVector;
+}
+
+class EditSessionEnd {
+  const EditSessionEnd({
+    required this.sessionId,
+    required this.docId,
+    required this.flushed,
+    this.epoch,
+    this.inkRev,
+  });
+
+  final String sessionId;
+  final String docId;
+  final bool flushed;
+  final int? epoch;
+  final int? inkRev;
+}
+
+/// Vessel PDF HTTP 客户端。
 ///
 /// 所有请求自动携带 Bearer 令牌，并将网络、超时与非 2xx 响应统一转换为
 /// [ApiException]，便于界面直接显示中文错误。
@@ -144,6 +179,73 @@ class ApiClient {
     return DocManifest.fromJson(_asMap(decoded, action: '加载文档清单'));
   }
 
+  /// 开始一次显式编辑会话。服务端不可用/旧版本不支持时调用方应容错。
+  Future<EditSession> beginSession(String docId, {String? clientId}) async {
+    final id = docId.trim();
+    final response = await _send(
+      () => _http.post(
+        _uri('/api/v1/docs/${Uri.encodeComponent(id)}/sessions'),
+        headers: <String, String>{
+          ..._headers,
+          'Content-Type': 'application/json',
+        },
+        body: jsonEncode(<String, Object?>{'client_id': clientId}),
+      ),
+      action: '开始编辑会话',
+    );
+    final map = _asMap(
+      _decodeJson(response, action: '开始编辑会话'),
+      action: '开始编辑会话',
+    );
+    return EditSession(
+      sessionId: _asString(map['session_id']),
+      docId: _asString(map['doc_id']),
+      epoch: _asInt(map['epoch']),
+      inkRev: _asInt(map['ink_rev']),
+      leaseMs: _asInt(map['lease_ms']),
+      stateVector: _asString(map['state_vector']),
+    );
+  }
+
+  Future<void> heartbeatSession(String sessionId) async {
+    final response = await _send(
+      () => _http.post(
+        _uri('/api/v1/sessions/${Uri.encodeComponent(sessionId)}/heartbeat'),
+        headers: _headers,
+      ),
+      action: '刷新编辑会话',
+    );
+    _decodeJson(response, action: '刷新编辑会话');
+  }
+
+  Future<EditSessionEnd> endSession(
+    String sessionId, {
+    bool flush = true,
+  }) async {
+    final response = await _send(
+      () => _http.post(
+        _uri(
+          '/api/v1/sessions/${Uri.encodeComponent(sessionId)}/end',
+          <String, String>{'flush': flush ? '1' : '0'},
+        ),
+        headers: _headers,
+      ),
+      action: '结束编辑会话',
+      timeoutOverride: const Duration(seconds: 30),
+    );
+    final map = _asMap(
+      _decodeJson(response, action: '结束编辑会话'),
+      action: '结束编辑会话',
+    );
+    return EditSessionEnd(
+      sessionId: _asString(map['session_id']),
+      docId: _asString(map['doc_id']),
+      flushed: map['flushed'] == true,
+      epoch: map['epoch'] is num ? (map['epoch'] as num).toInt() : null,
+      inkRev: map['ink_rev'] is num ? (map['ink_rev'] as num).toInt() : null,
+    );
+  }
+
   /// 释放底层 HTTP 连接。
   void close() => _http.close();
 
@@ -163,6 +265,14 @@ class ApiClient {
     } on http.ClientException catch (error) {
       throw ApiException('无法连接到服务端，$action失败：${error.message}');
     }
+  }
+
+  static String _asString(Object? value) => value?.toString() ?? '';
+
+  static int _asInt(Object? value) {
+    if (value is int) return value;
+    if (value is num) return value.toInt();
+    return int.tryParse('$value') ?? 0;
   }
 
   Object? _decodeJson(http.Response response, {required String action}) {

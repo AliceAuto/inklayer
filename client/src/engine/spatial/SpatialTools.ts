@@ -231,7 +231,7 @@ export function buildObsidianLink(input: ObsidianLinkInput): string {
   const base = input.serverUrl.replace(/\/+$/, "");
   const image = `${base}/api/v1/docs/${input.docId}/crop?page=${input.page}&rect=${rect}`;
   const strokes = input.strokes?.length ? `&strokes=${input.strokes.join(",")}` : "";
-  const deepLink = `inklayer://open?doc=${input.docId}&page=${input.page}&rect=${rect}${strokes}`;
+  const deepLink = `vesselpdf://open?doc=${input.docId}&page=${input.page}&rect=${rect}${strokes}`;
   return `[![手写批注 P.${input.page}](${image})](${deepLink})`;
 }
 

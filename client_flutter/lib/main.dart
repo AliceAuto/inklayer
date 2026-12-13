@@ -8,7 +8,8 @@ Future<void> main(List<String> args) async {
   await RustLib.init();
   String? initialDeepLink;
   for (final argument in args) {
-    if (argument.startsWith('inklayer://')) {
+    if (argument.startsWith('vesselpdf://') ||
+        argument.startsWith('inklayer://')) {
       initialDeepLink = argument;
       break;
     }

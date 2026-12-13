@@ -60,7 +60,7 @@ Vessel PDF 是单用户/小团队的自托管工具，不是多租户 SaaS。理
 - Token 存放在系统安全存储（Flutter `flutter_secure_storage`）中，服务端地址在
   `SharedPreferences`。
 - 预测遥测默认关闭；开启后只写入本机 JSONL，不上传。详见 README 的“预测遥测”章节。
-- `inklayer://` 深链只携带文档 ID/页码/矩形，不携带 token。
+- `vesselpdf://` / `inklayer://` 深链只携带文档 ID/页码/矩形，不携带 token。
 
 ## 部署检查清单
 

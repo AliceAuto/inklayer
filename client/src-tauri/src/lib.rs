@@ -42,7 +42,7 @@ pub fn run() {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             if let Some(url) = argv
                 .into_iter()
-                .find(|argument| argument.starts_with("inklayer://"))
+                .find(|argument| argument.starts_with("vesselpdf://") || argument.starts_with("inklayer://"))
             {
                 if let Some(window) = app.get_webview_window("main") {
                     focus_window(&window);
@@ -61,9 +61,9 @@ pub fn run() {
                     MenuItem::with_id(app, "shortcuts", "键盘快捷键", true, Some("F1"))?;
                 let theme =
                     MenuItem::with_id(app, "theme", "切换深浅色", true, Some("CmdOrCtrl+Shift+L"))?;
-                let about = MenuItem::with_id(app, "about", "关于 InkLayer", true, None::<&str>)?;
+                let about = MenuItem::with_id(app, "about", "关于 Vessel PDF", true, None::<&str>)?;
                 let close = PredefinedMenuItem::close_window(app, Some("关闭窗口"))?;
-                let quit = PredefinedMenuItem::quit(app, Some("退出 InkLayer"))?;
+                let quit = PredefinedMenuItem::quit(app, Some("退出 Vessel PDF"))?;
 
                 let file = Submenu::with_items(app, "文件", true, &[&library, &close, &quit])?;
                 let view = Submenu::with_items(app, "视图", true, &[&theme, &shortcuts])?;
@@ -98,7 +98,7 @@ pub fn run() {
                 use tauri_plugin_deep_link::DeepLinkExt;
                 // Registers the scheme at runtime for dev builds; installers
                 // perform the same registration on the target machine.
-                let _ = app.deep_link().register("inklayer");
+                let _ = app.deep_link().register("vesselpdf");
                 let handle = app.handle().clone();
                 app.deep_link().on_open_url(move |event| {
                     if let Some(url) = event.urls().first() {
@@ -113,5 +113,5 @@ pub fn run() {
             Ok(())
         })
         .run(tauri::generate_context!())
-        .expect("error while running InkLayer");
+        .expect("error while running Vessel PDF");
 }

@@ -15,6 +15,23 @@
 - 系统菜单 / 拖放打开
 - 更多真实手写笔设备的延迟与掌压验收
 
+## [0.4.35] - 2026-12-13
+
+### Added
+
+- 显式编辑会话 HTTP API：
+  - `POST /api/v1/docs/{doc_id}/sessions` 开始会话并返回 `state_vector`；
+  - `POST /api/v1/sessions/{id}/heartbeat` 刷新 45 秒租约；
+  - `POST /api/v1/sessions/{id}/end?flush=1` 最终同步、烘焙、保存 snapshot 后才返回；
+  - 会话过期由服务端后台 flush，避免客户端异常退出时丢掉最后一笔。
+- Flutter 客户端打开文档后自动 begin + heartbeat，关闭时调用 end(flush=true)；
+  旧服务端没有会话端点时自动降级，不影响打开/书写。
+- 规范深链 `vesselpdf://`，同时兼容旧 `inklayer://`；Windows 安装包、Android、
+  iOS、Tauri 与 Web 解析全部更新。
+- 服务端公开 `GET /open?doc=...&page=...` landing page：
+  尝试唤起本地客户端，失败时提供下载/回退说明，不返回 PDF、不需要 token。
+- 文档补充 URI 解析、编辑会话和资源面边界。
+
 ## [0.4.34] - 2026-12-13
 
 ### Fixed
@@ -119,7 +136,8 @@
 - 机器可读协议契约与架构决策记录。
 - 坐标变换、笔迹几何、同步与烘焙测试基线。
 
-[Unreleased]: https://github.com/AliceAuto/vessel-pdf/compare/v0.4.34...HEAD
+[Unreleased]: https://github.com/AliceAuto/vessel-pdf/compare/v0.4.35...HEAD
+[0.4.35]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.35
 [0.4.34]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.34
 [0.4.33]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.33
 [0.4.32]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.32

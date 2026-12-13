@@ -2,13 +2,13 @@
 !include "MUI2.nsh"
 
 !ifndef APP_VERSION
-  !define APP_VERSION "0.4.34"
+  !define APP_VERSION "0.4.35"
 !endif
 !ifndef SOURCE_DIR
   !define SOURCE_DIR "D:\VesselPDFBuild\stage"
 !endif
 !ifndef OUT_FILE
-  !define OUT_FILE "D:\VesselPDFBuild\VesselPDF_0.4.34_x64-setup.exe"
+  !define OUT_FILE "D:\VesselPDFBuild\VesselPDF_0.4.35_x64-setup.exe"
 !endif
 !ifndef ICON_FILE
   !define ICON_FILE "D:\VesselPDFBuild\app.ico"
@@ -69,9 +69,14 @@ Section "Vessel PDF" SecMain
   CreateShortCut "$SMPROGRAMS\Vessel PDF\Vessel PDF.lnk" "$INSTDIR\inklayer_flutter.exe"
   CreateShortCut "$DESKTOP\Vessel PDF.lnk" "$INSTDIR\inklayer_flutter.exe"
 
-  ; Native inklayer://open?... handler. The runner forwards a warm link to the
-  ; existing process through WM_COPYDATA; cold starts receive it through argv.
-  WriteRegStr HKCU "Software\Classes\inklayer" "" "URL:Vessel PDF Protocol"
+  ; Native vesselpdf://open?... handler. The runner forwards a warm link to
+  ; the existing process through WM_COPYDATA; cold starts receive it through
+  ; argv. The legacy ink layer scheme stays registered for old links.
+  WriteRegStr HKCU "Software\Classes\vesselpdf" "" "URL:Vessel PDF Protocol"
+  WriteRegStr HKCU "Software\Classes\vesselpdf" "URL Protocol" ""
+  WriteRegStr HKCU "Software\Classes\vesselpdf\DefaultIcon" "" "$INSTDIR\inklayer_flutter.exe,0"
+  WriteRegStr HKCU "Software\Classes\vesselpdf\shell\open\command" "" '"$INSTDIR\inklayer_flutter.exe" "%1"'
+  WriteRegStr HKCU "Software\Classes\inklayer" "" "URL:Vessel PDF Protocol (legacy)"
   WriteRegStr HKCU "Software\Classes\inklayer" "URL Protocol" ""
   WriteRegStr HKCU "Software\Classes\inklayer\DefaultIcon" "" "$INSTDIR\inklayer_flutter.exe,0"
   WriteRegStr HKCU "Software\Classes\inklayer\shell\open\command" "" '"$INSTDIR\inklayer_flutter.exe" "%1"'
@@ -95,6 +100,7 @@ Section "Uninstall"
   Delete "$DESKTOP\Vessel PDF.lnk"
   DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Vessel PDF"
   DeleteRegKey HKCU "Software\Vessel PDF"
+  DeleteRegKey HKCU "Software\Classes\vesselpdf"
   DeleteRegKey HKCU "Software\Classes\inklayer"
   RMDir /r "$INSTDIR"
 SectionEnd

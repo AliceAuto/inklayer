@@ -35,7 +35,8 @@ class OpenDocumentRequest {
   final String? source;
 
   static OpenDocumentRequest? tryParseUri(Uri uri) {
-    if (uri.scheme.toLowerCase() != 'inklayer' ||
+    final scheme = uri.scheme.toLowerCase();
+    if ((scheme != 'vesselpdf' && scheme != 'inklayer') ||
         uri.host.toLowerCase() != 'open') {
       return null;
     }

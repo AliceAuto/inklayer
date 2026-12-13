@@ -13,7 +13,7 @@ Vessel PDF 的核心是一个 **local-first 的 PDF 手写与批注引擎**，�
 | CRDT 同步 | yjs/yrs schema、state-vector diff、离线合并、tombstone |
 | 页面渲染 | 512px WebP 瓦片与透明 PNG/WebP 裁剪，按视口按需提供 |
 | 控制面 | 按文档/页码唤起在线设备，离线队列 |
-| 深链接 | `inklayer://open?doc=...&page=...` |
+| 深链接 | `vesselpdf://open?doc=...&page=...`（兼容旧 `inklayer://`） |
 | 更新通道 | 自托管版本清单与下载 |
 
 协议契约在 [../ARCHITECTURE.md](../ARCHITECTURE.md) 与
@@ -34,8 +34,8 @@ Vessel PDF 的核心是一个 **local-first 的 PDF 手写与批注引擎**，�
 | `GET /pages/{page}/tile` / `crop` | 页面瓦片与带注释裁剪 |
 | `WS /api/v1/docs/{id}/ws` | `inklayer.v1` CRDT 同步、实时笔迹、文档事件 |
 | `POST /api/v1/control/open` | 指定 `doc_id`、页码、目标设备唤起客户端 |
-| 编辑会话（草案） | begin/end、租约、缓存命中与快照复用，见 [edit-session-protocol.md](edit-session-protocol.md) |
-| `inklayer://` | 系统级深链 |
+| 编辑会话 | HTTP begin/heartbeat/end(flush)、租约与快照复用；完整 Wire/控制状态仍在设计，见 [edit-session-protocol.md](edit-session-protocol.md) |
+| `vesselpdf://` | 系统级深链（`inklayer://` 兼容） |
 | PDF 注释 | `/NM inklayer_v1_<uuidv7>`、`/AP` 外观流，任何阅读器可读 |
 
 ## 参考实现

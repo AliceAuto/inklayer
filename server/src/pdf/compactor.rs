@@ -165,7 +165,7 @@ pub fn compact(
     if !info.has(b"Producer") {
         info.set(
             "Producer",
-            Object::String(b"InkLayer".to_vec(), lopdf::StringFormat::Literal),
+            Object::String(b"Vessel PDF".to_vec(), lopdf::StringFormat::Literal),
         );
     }
     let info_id = match info_ref {

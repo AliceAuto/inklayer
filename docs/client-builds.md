@@ -39,11 +39,11 @@ build/windows/x64/runner/Release/
 生成 NSIS 安装包（需要 `makensis`）：
 
 ```bash
-powershell -ExecutionPolicy Bypass -File ../scripts/build-flutter-installer.ps1 -Version 0.4.34
-# artifacts/VesselPDF_0.4.34_x64-setup.exe
+powershell -ExecutionPolicy Bypass -File ../scripts/build-flutter-installer.ps1 -Version 0.4.35
+# artifacts/VesselPDF_0.4.35_x64-setup.exe
 ```
 
-安装包会注册 `inklayer://` 协议、开始菜单/桌面快捷方式和卸载项，安装到当前用户目录。
+安装包会注册 `vesselpdf://` 与兼容的 `inklayer://` 协议、开始菜单/桌面快捷方式和卸载项，安装到当前用户目录。
 
 ## Android
 
@@ -97,7 +97,7 @@ cd client_flutter
 flutter build ios --release --no-codesign
 ```
 
-需要在 macOS 上用 Xcode 配置 Team、Bundle ID 与 `inklayer://` URL Scheme，
+需要在 macOS 上用 Xcode 配置 Team、Bundle ID 与 `vesselpdf://` / `inklayer://` URL Scheme，
 并验证 Rust static library 的链接。欢迎提交实测结果。
 
 ## FFI 绑定
@@ -116,8 +116,8 @@ dart format lib/src/rust
 
 ## 版本与发布
 
-版本号以 `client_flutter/pubspec.yaml` 为准，例如 `0.4.34+44`
-（`versionName=0.4.34`，`versionCode=44`）。发版前同步：
+版本号以 `client_flutter/pubspec.yaml` 为准，例如 `0.4.35+45`
+（`versionName=0.4.35`，`versionCode=45`）。发版前同步：
 
 1. `client_flutter/pubspec.yaml` 的 `version`；
 2. `client_flutter/lib/src/platform/updates.dart` 的 `defaultValue`；
@@ -128,7 +128,7 @@ dart format lib/src/rust
 构建后发布自托管通道：
 
 ```bash
-node scripts/publish-flutter-release.mjs 0.4.34 --notes "修复 ..."
+node scripts/publish-flutter-release.mjs 0.4.35 --notes "修复 ..."
 ```
 
 脚本把安装包/APK 复制到 `releases/` 并生成 `latest-flutter.json`（含 SHA-256）。

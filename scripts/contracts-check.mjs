@@ -158,7 +158,8 @@ assert(protocol.limits?.maxStrokesPerUpdate === 1024, "maxStrokesPerUpdate must 
 assert(protocol.limits?.maxActiveDocs === 256, "maxActiveDocs must be 256");
 
 // ---------------------------------------------------------------- deeplink
-assert(protocol.deeplink?.scheme === "inklayer", 'deeplink.scheme must be "inklayer"');
+assert(protocol.deeplink?.scheme === "vesselpdf", 'deeplink.scheme must be "vesselpdf"');
+assert(protocol.deeplink?.legacyScheme === "inklayer", 'deeplink.legacyScheme must be "inklayer"');
 assert(protocol.deeplink?.host === "open", 'deeplink.host must be "open"');
 assert(protocol.deeplink?.highlightMs === 1800, "deeplink.highlightMs must be 1800");
 assert(protocol.deeplink?.paddingRatio === 0.15, "deeplink.paddingRatio must be 0.15");
