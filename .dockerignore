@@ -1,0 +1,10 @@
+# The server image only needs the workspace manifests, server and shared core.
+# Keeping the context tiny also guarantees no local vault/secrets/build output
+# can accidentally enter the image.
+*
+!Cargo.toml
+!Cargo.lock
+!server
+!server/**
+!inkcore
+!inkcore/**

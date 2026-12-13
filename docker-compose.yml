@@ -1,0 +1,29 @@
+services:
+  inklayer:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    image: inklayer/server:dev
+    container_name: inklayer
+    ports:
+      - "127.0.0.1:7801:7801"
+    environment:
+      INKLAYER_BIND: "0.0.0.0:7801"
+      INKLAYER_DATA_DIR: "/data"
+      INKLAYER_WATCH_ROOTS: "/vault"
+      INKLAYER_TOKEN: "${INKLAYER_TOKEN:?set INKLAYER_TOKEN in .env or the shell}"
+      INKLAYER_ALLOWED_ORIGINS: "${INKLAYER_ALLOWED_ORIGINS:-}"
+      INKLAYER_RENDER_THREADS: "${INKLAYER_RENDER_THREADS:-2}"
+      RUST_LOG: "${RUST_LOG:-info,inklayer_server=info}"
+    volumes:
+      - "${INKLAYER_DATA_DIR:-./data}:/data"
+      - "${INKLAYER_VAULT:-./vault}:/vault"
+      # Mount a pdfium build to enable tiles/crops:
+      # - "${INKLAYER_PDFIUM_DIR:-./pdfium}:/opt/pdfium:ro"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:7801/api/v1/health"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 10s

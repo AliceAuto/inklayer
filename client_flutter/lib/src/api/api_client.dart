@@ -1,0 +1,259 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+
+import '../models/doc.dart';
+
+/// 面向用户展示的 API 错误，[message] 为中文提示。
+class ApiException implements Exception {
+  const ApiException(this.message, {this.statusCode, this.code});
+
+  final String message;
+  final int? statusCode;
+  final String? code;
+
+  @override
+  String toString() => message;
+}
+
+/// InkLayer HTTP 客户端。
+///
+/// 所有请求自动携带 Bearer 令牌，并将网络、超时与非 2xx 响应统一转换为
+/// [ApiException]，便于界面直接显示中文错误。
+class ApiClient {
+  ApiClient({
+    required String baseUrl,
+    required String token,
+    http.Client? httpClient,
+    this.timeout = defaultTimeout,
+  }) : baseUrl = normalizeBaseUrl(baseUrl),
+       token = token.trim(),
+       _http = httpClient ?? http.Client() {
+    final uri = Uri.tryParse(this.baseUrl);
+    if (uri == null ||
+        !uri.hasScheme ||
+        (uri.scheme != 'http' && uri.scheme != 'https') ||
+        uri.host.isEmpty) {
+      throw ArgumentError.value(
+        baseUrl,
+        'baseUrl',
+        '服务端地址必须是完整的 http:// 或 https:// 地址',
+      );
+    }
+  }
+
+  static const String defaultBaseUrl = 'http://127.0.0.1:7801';
+  static const Duration defaultTimeout = Duration(seconds: 15);
+  static const Duration _manifestTimeout = Duration(seconds: 60);
+  static const Duration _scanTimeout = Duration(seconds: 120);
+
+  final String baseUrl;
+  final String token;
+  final Duration timeout;
+  final http.Client _http;
+
+  /// 去除首尾空白与末尾斜杠；为空时回退到本机默认地址。
+  static String normalizeBaseUrl(String raw) {
+    var url = raw.trim();
+    if (url.isEmpty) {
+      return defaultBaseUrl;
+    }
+    while (url.endsWith('/')) {
+      url = url.substring(0, url.length - 1);
+    }
+    return url.isEmpty ? defaultBaseUrl : url;
+  }
+
+  Map<String, String> get _headers => {
+    'Accept': 'application/json',
+    if (token.isNotEmpty) 'Authorization': 'Bearer $token',
+  };
+
+  Uri _uri(String path, [Map<String, String>? query]) {
+    final base = Uri.parse('$baseUrl$path');
+    if (query == null || query.isEmpty) {
+      return base;
+    }
+    return base.replace(queryParameters: query);
+  }
+
+  /// 检查令牌与服务端可用性（只取一条文档）。
+  Future<void> validate() async {
+    final response = await _send(
+      () => _http.get(
+        _uri('/api/v1/docs', const {'limit': '1'}),
+        headers: _headers,
+      ),
+      action: '验证连接',
+    );
+    _decodeJson(response, action: '验证连接');
+  }
+
+  /// 拉取文档列表，[limit] 会被限制在 1..200。
+  Future<List<DocSummary>> listDocs({int limit = 200}) async {
+    final capped = limit < 1 ? 1 : (limit > 200 ? 200 : limit);
+    final response = await _send(
+      () => _http.get(
+        _uri('/api/v1/docs', {'limit': '$capped'}),
+        headers: _headers,
+      ),
+      action: '加载文档列表',
+    );
+    final decoded = _decodeJson(response, action: '加载文档列表');
+    final map = _asMap(decoded, action: '加载文档列表');
+    final rawDocs = map['docs'];
+    if (rawDocs is! List) {
+      throw const ApiException('加载文档列表失败：服务端返回的数据格式不正确。');
+    }
+    final docs = <DocSummary>[];
+    for (final item in rawDocs) {
+      if (item is Map) {
+        docs.add(DocSummary.fromJson(Map<String, dynamic>.from(item)));
+      }
+    }
+    return List.unmodifiable(docs);
+  }
+
+  /// 触发服务端重新扫描监听目录。
+  Future<ScanReport> scan() async {
+    final response = await _send(
+      () => _http.post(_uri('/api/v1/docs/scan'), headers: _headers),
+      action: '重新扫描',
+      timeoutOverride: _scanTimeout,
+    );
+    final decoded = _decodeJson(response, action: '重新扫描');
+    return ScanReport.fromJson(_asMap(decoded, action: '重新扫描'));
+  }
+
+  /// 获取文档清单（页几何信息）。
+  Future<DocManifest> manifest(String docId) async {
+    final id = docId.trim();
+    if (id.isEmpty) {
+      throw const ApiException('文档 ID 为空，无法打开清单。');
+    }
+    final response = await _send(
+      () => _http.get(
+        _uri('/api/v1/docs/${Uri.encodeComponent(id)}/manifest'),
+        headers: _headers,
+      ),
+      action: '加载文档清单',
+      timeoutOverride: _manifestTimeout,
+    );
+    final decoded = _decodeJson(response, action: '加载文档清单');
+    return DocManifest.fromJson(_asMap(decoded, action: '加载文档清单'));
+  }
+
+  /// 释放底层 HTTP 连接。
+  void close() => _http.close();
+
+  Future<http.Response> _send(
+    Future<http.Response> Function() request, {
+    required String action,
+    Duration? timeoutOverride,
+  }) async {
+    final effectiveTimeout = timeoutOverride ?? timeout;
+    try {
+      return await request().timeout(effectiveTimeout);
+    } on TimeoutException {
+      throw ApiException(
+        '$action超时（${effectiveTimeout.inSeconds} 秒）。'
+        '请确认服务端已启动，且地址可以访问。',
+      );
+    } on http.ClientException catch (error) {
+      throw ApiException('无法连接到服务端，$action失败：${error.message}');
+    }
+  }
+
+  Object? _decodeJson(http.Response response, {required String action}) {
+    final status = response.statusCode;
+    if (status == 401) {
+      throw const ApiException(
+        '访问令牌无效或已失效，请检查后重新输入。',
+        statusCode: 401,
+        code: 'E_UNAUTHORIZED',
+      );
+    }
+    if (status == 403) {
+      throw const ApiException('没有访问权限（403），请确认令牌是否具备该权限。', statusCode: 403);
+    }
+    if (status < 200 || status >= 300) {
+      final payload = _errorPayload(response);
+      throw ApiException(
+        _statusMessage(status, action, payload.message),
+        statusCode: status,
+        code: payload.code,
+      );
+    }
+    if (response.bodyBytes.isEmpty) {
+      return null;
+    }
+    try {
+      return jsonDecode(utf8.decode(response.bodyBytes));
+    } on FormatException {
+      throw ApiException('$action失败：服务端返回了无法解析的数据。');
+    }
+  }
+
+  Map<String, dynamic> _asMap(Object? value, {required String action}) {
+    if (value is Map<String, dynamic>) {
+      return value;
+    }
+    if (value is Map) {
+      return Map<String, dynamic>.from(value);
+    }
+    throw ApiException('$action失败：服务端返回的数据格式不正确。');
+  }
+
+  ({String? code, String? message}) _errorPayload(http.Response response) {
+    try {
+      final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+      if (decoded is Map) {
+        final error = decoded['error'];
+        if (error is Map) {
+          return (
+            code: error['code']?.toString(),
+            message: error['message']?.toString(),
+          );
+        }
+        return (code: null, message: decoded['message']?.toString());
+      }
+    } on FormatException {
+      // 非 JSON 错误体，按纯文本处理。
+    }
+    final text = utf8.decode(response.bodyBytes, allowMalformed: true).trim();
+    return (code: null, message: text.isEmpty ? null : text);
+  }
+
+  String _statusMessage(int status, String action, String? detail) {
+    final clipped = _clip(detail);
+    return switch (status) {
+      400 => '请求无效（400）${_detailSuffix(clipped, fallback: '请检查输入后重试。')}',
+      404 => '未找到文档或接口（404）${_detailSuffix(clipped)}',
+      409 => '文档状态冲突（409）${_detailSuffix(clipped)}',
+      422 => '文档无法处理（422）${_detailSuffix(clipped)}',
+      423 => '文档正在处理中（423），请稍后重试。',
+      503 => '服务端暂时不可用（503），请稍后重试。',
+      >= 500 => '服务端内部错误（$status）${_detailSuffix(clipped)}',
+      _ => '$action失败（$status）${_detailSuffix(clipped)}',
+    };
+  }
+
+  String _detailSuffix(String? detail, {String fallback = '请稍后重试。'}) {
+    if (detail == null || detail.trim().isEmpty) {
+      return '：$fallback';
+    }
+    return '：$detail';
+  }
+
+  String? _clip(String? text) {
+    final trimmed = text?.trim();
+    if (trimmed == null || trimmed.isEmpty) {
+      return null;
+    }
+    if (trimmed.length <= 240) {
+      return trimmed;
+    }
+    return '${trimmed.substring(0, 237)}...';
+  }
+}

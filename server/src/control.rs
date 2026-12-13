@@ -1,0 +1,492 @@
+//! Cross-device "open document at page" control plane.
+//!
+//! The PDF/CRDT WebSocket only exists while a document is open, so it cannot
+//! wake a client sitting in the library. This module provides a separate,
+//! long-lived control channel:
+//!
+//! * clients connect to `/api/v1/control/ws?client=<name>&kind=pc|android`
+//! * an external tool (Obsidian, a script, another client) POSTs an open
+//!   request to `/api/v1/control/open`
+//! * the server pushes `{"type":"open","doc_id":...,"page":N}` to matching
+//!   online clients, or keeps it for a short TTL if none are online.
+//!
+//! A page is a 1-based PDF page index, exactly matching the page selector in
+//! the UI and `/manifest`.
+
+use crate::doc_index;
+use crate::error::ApiError;
+use crate::state::AppState;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Query, State};
+use axum::response::Response;
+use axum::Json;
+use bytes::Bytes;
+use dashmap::DashMap;
+use futures_util::{SinkExt, StreamExt};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::{HashSet, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::sync::mpsc;
+use tokio::time::{interval, MissedTickBehavior};
+use uuid::Uuid;
+
+const PENDING_TTL: Duration = Duration::from_secs(300);
+const MAX_PENDING: usize = 128;
+
+#[derive(Clone)]
+pub struct ControlHub {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    connections: DashMap<String, Connection>,
+    next_generation: AtomicU64,
+    pending: Mutex<VecDeque<PendingOpen>>,
+}
+
+struct Connection {
+    generation: u64,
+    kind: String,
+    tx: mpsc::UnboundedSender<Value>,
+}
+
+#[derive(Clone)]
+struct PendingOpen {
+    request_id: String,
+    doc_id: String,
+    page: u32,
+    target: String,
+    rect: Option<[f64; 4]>,
+    source: Option<String>,
+    created: Instant,
+    delivered: HashSet<String>,
+}
+
+impl PendingOpen {
+    fn command(&self) -> Value {
+        json!({
+            "type": "open",
+            "request_id": self.request_id,
+            "doc_id": self.doc_id,
+            "page": self.page,
+            "rect": self.rect,
+            "source": self.source,
+        })
+    }
+}
+
+impl ControlHub {
+    pub fn new() -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                connections: DashMap::new(),
+                next_generation: AtomicU64::new(1),
+                pending: Mutex::new(VecDeque::new()),
+            }),
+        }
+    }
+
+    /// Registers a control connection and returns pending requests targeted to
+    /// it. The generation guards against an old keep-alive loop removing a
+    /// newer connection with the same client name.
+    fn register(
+        &self,
+        client: &str,
+        kind: &str,
+        tx: mpsc::UnboundedSender<Value>,
+    ) -> (u64, Vec<Value>) {
+        let generation = self.inner.next_generation.fetch_add(1, Ordering::Relaxed);
+        self.inner.connections.insert(
+            client.to_string(),
+            Connection {
+                generation,
+                kind: kind.to_string(),
+                tx: tx.clone(),
+            },
+        );
+
+        let now = Instant::now();
+        let mut pending = self.inner.pending.lock().expect("control pending mutex");
+        let mut deliver = Vec::new();
+        let mut keep = VecDeque::with_capacity(pending.len());
+        while let Some(mut item) = pending.pop_front() {
+            if now.duration_since(item.created) > PENDING_TTL {
+                continue;
+            }
+            if target_matches(&item.target, client, kind)
+                && item.delivered.insert(client.to_string())
+            {
+                deliver.push(item.command());
+            }
+            keep.push_back(item);
+        }
+        *pending = keep;
+        (generation, deliver)
+    }
+
+    fn unregister(&self, client: &str, generation: u64) {
+        let should_remove = self
+            .inner
+            .connections
+            .get(client)
+            .map(|entry| entry.generation == generation)
+            .unwrap_or(false);
+        if should_remove {
+            self.inner.connections.remove(client);
+        }
+    }
+
+    /// Pushes to online clients. If none match, queues for a later reconnect.
+    fn publish(
+        &self,
+        request_id: &str,
+        doc_id: &str,
+        page: u32,
+        target: &str,
+        rect: Option<[f64; 4]>,
+        source: Option<&str>,
+    ) -> (usize, bool) {
+        let command = json!({
+            "type": "open",
+            "request_id": request_id,
+            "doc_id": doc_id,
+            "page": page,
+            "rect": rect,
+            "source": source,
+        });
+        let mut delivered = 0usize;
+        for entry in self.inner.connections.iter() {
+            if target_matches(target, entry.key(), &entry.kind)
+                && entry.tx.send(command.clone()).is_ok()
+            {
+                delivered += 1;
+            }
+        }
+        if delivered > 0 {
+            return (delivered, false);
+        }
+
+        let now = Instant::now();
+        let mut pending = self.inner.pending.lock().expect("control pending mutex");
+        pending.retain(|item| now.duration_since(item.created) <= PENDING_TTL);
+        while pending.len() >= MAX_PENDING {
+            pending.pop_front();
+        }
+        pending.push_back(PendingOpen {
+            request_id: request_id.to_string(),
+            doc_id: doc_id.to_string(),
+            page,
+            target: target.to_string(),
+            rect,
+            source: source.map(str::to_string),
+            created: now,
+            delivered: HashSet::new(),
+        });
+        (0, true)
+    }
+
+    fn clients(&self) -> Vec<(String, String)> {
+        self.inner
+            .connections
+            .iter()
+            .map(|entry| (entry.key().clone(), entry.kind.clone()))
+            .collect()
+    }
+}
+
+impl Default for ControlHub {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ControlQuery {
+    pub client: Option<String>,
+    pub kind: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct OpenRequest {
+    pub doc_id: String,
+    #[serde(default = "default_page")]
+    pub page: u32,
+    #[serde(default)]
+    pub target: String,
+    #[serde(default)]
+    pub rect: Option<[f64; 4]>,
+    #[serde(default)]
+    pub source: Option<String>,
+}
+
+fn default_page() -> u32 {
+    1
+}
+
+pub async fn open(
+    State(state): State<Arc<AppState>>,
+    Json(request): Json<OpenRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let doc_id = normalize_doc_id(&request.doc_id)?;
+    let row = doc_index::get_doc(&state.pool, &doc_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("doc {doc_id} not indexed")))?;
+    if row.status != "live" {
+        return Err(ApiError::Conflict(format!(
+            "document {doc_id} is {}",
+            row.status
+        )));
+    }
+    let page = request.page.max(1);
+    if row.page_count > 0 && page > row.page_count as u32 {
+        return Err(ApiError::BadRequest(format!(
+            "page {page} is out of range (document has {} pages)",
+            row.page_count
+        )));
+    }
+    if let Some(rect) = request.rect {
+        if rect.iter().any(|value| !value.is_finite()) {
+            return Err(ApiError::BadRequest(
+                "rect must contain finite numbers".to_string(),
+            ));
+        }
+    }
+    let target = normalize_target(&request.target)?;
+    let source = request.source.as_deref().map(|value| {
+        value
+            .trim()
+            .chars()
+            .filter(|ch| !ch.is_control())
+            .take(120)
+            .collect::<String>()
+    });
+    let request_id = Uuid::now_v7().to_string();
+    let (delivered, queued) = state.control.publish(
+        &request_id,
+        &doc_id,
+        page,
+        &target,
+        request.rect,
+        source.as_deref(),
+    );
+    tracing::info!(
+        %doc_id,
+        page,
+        target = %target,
+        delivered,
+        queued,
+        "control open request"
+    );
+    Ok(Json(json!({
+        "ok": true,
+        "request_id": request_id,
+        "doc_id": doc_id,
+        "page": page,
+        "target": target,
+        "delivered": delivered,
+        "queued": queued,
+    })))
+}
+
+pub async fn clients(State(state): State<Arc<AppState>>) -> Json<Value> {
+    let clients: Vec<Value> = state
+        .control
+        .clients()
+        .into_iter()
+        .map(|(client, kind)| json!({"client": client, "kind": kind}))
+        .collect();
+    Json(json!({"clients": clients}))
+}
+
+pub async fn ws(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<ControlQuery>,
+    ws: WebSocketUpgrade,
+) -> Result<Response, ApiError> {
+    let client = normalize_client(query.client.as_deref().unwrap_or("unknown"))?;
+    let kind = normalize_kind(query.kind.as_deref().unwrap_or("pc"))?;
+    Ok(ws.on_upgrade(move |socket| session(state, client, kind, socket)))
+}
+
+async fn session(state: Arc<AppState>, client: String, kind: String, socket: WebSocket) {
+    let (tx, mut rx) = mpsc::unbounded_channel::<Value>();
+    let (generation, pending) = state.control.register(&client, &kind, tx);
+    let (mut sender, mut receiver) = socket.split();
+    tracing::info!(%client, %kind, pending = pending.len(), "control ws connected");
+
+    if send_json(
+        &mut sender,
+        json!({"type": "hello", "client": client, "kind": kind}),
+    )
+    .await
+    .is_err()
+    {
+        state.control.unregister(&client, generation);
+        return;
+    }
+    for command in pending {
+        if send_json(&mut sender, command).await.is_err() {
+            state.control.unregister(&client, generation);
+            return;
+        }
+    }
+
+    let mut ticker = interval(Duration::from_secs(20));
+    ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            outbound = rx.recv() => {
+                match outbound {
+                    Some(value) => {
+                        if send_json(&mut sender, value).await.is_err() {
+                            break;
+                        }
+                    }
+                    None => break,
+                }
+            }
+            incoming = receiver.next() => {
+                match incoming {
+                    Some(Ok(Message::Text(text))) => {
+                        if text.trim().eq_ignore_ascii_case("ping") {
+                            if send_json(&mut sender, json!({"type": "pong"})).await.is_err() {
+                                break;
+                            }
+                        } else if text.trim().eq_ignore_ascii_case("close") {
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Ping(payload))) => {
+                        if sender.send(Message::Pong(payload)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) | None => break,
+                    Some(Err(error)) => {
+                        tracing::debug!(%client, %error, "control ws receive error");
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            _ = ticker.tick() => {
+                if sender
+                    .send(Message::Ping(Bytes::from_static(b"inklayer")))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }
+    }
+    state.control.unregister(&client, generation);
+    tracing::info!(%client, "control ws disconnected");
+}
+
+async fn send_json(
+    sender: &mut futures_util::stream::SplitSink<WebSocket, Message>,
+    value: Value,
+) -> Result<(), axum::Error> {
+    sender
+        .send(Message::Text(value.to_string().into()))
+        .await
+        .map(|_| ())
+}
+
+fn normalize_doc_id(raw: &str) -> Result<String, ApiError> {
+    let value = raw.trim().to_ascii_lowercase();
+    if value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(ApiError::BadRequest(
+            "doc_id must be a 64-character SHA-256 hex string".to_string(),
+        ));
+    }
+    Ok(value)
+}
+
+fn normalize_client(raw: &str) -> Result<String, ApiError> {
+    let value = raw.trim().to_ascii_lowercase();
+    if value.is_empty()
+        || value.len() > 80
+        || !value
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+    {
+        return Err(ApiError::BadRequest(
+            "client must be 1-80 chars of [a-z0-9._-]".to_string(),
+        ));
+    }
+    Ok(value)
+}
+
+fn normalize_kind(raw: &str) -> Result<String, ApiError> {
+    let value = raw.trim().to_ascii_lowercase();
+    let kind = match value.as_str() {
+        "pc" | "desktop" | "windows" | "macos" | "linux" => "pc",
+        "android" => "android",
+        "ios" | "ipad" => "ios",
+        _ => {
+            return Err(ApiError::BadRequest(
+                "kind must be pc, android or ios".to_string(),
+            ))
+        }
+    };
+    Ok(kind.to_string())
+}
+
+fn normalize_target(raw: &str) -> Result<String, ApiError> {
+    let value = raw.trim().to_ascii_lowercase();
+    if value.is_empty() {
+        return Ok("all".to_string());
+    }
+    if value.len() > 80
+        || !value
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | '*'))
+    {
+        return Err(ApiError::BadRequest(
+            "target must be all, pc, android, ios or a client name".to_string(),
+        ));
+    }
+    Ok(value)
+}
+
+fn target_matches(target: &str, client: &str, kind: &str) -> bool {
+    let target = target.trim().to_ascii_lowercase();
+    if target.is_empty() || matches!(target.as_str(), "all" | "any" | "*") {
+        return true;
+    }
+    match target.as_str() {
+        "pc" | "desktop" | "windows" => kind == "pc",
+        "android" => kind == "android",
+        "ios" | "ipad" => kind == "ios",
+        other => client.eq_ignore_ascii_case(other),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn target_matching_is_page_safe() {
+        assert!(target_matches("", "device-a", "pc"));
+        assert!(target_matches("all", "device-a", "android"));
+        assert!(target_matches("pc", "device-a", "pc"));
+        assert!(!target_matches("pc", "device-a", "android"));
+        assert!(target_matches("device-a", "device-a", "android"));
+        assert!(!target_matches("device-b", "device-a", "android"));
+    }
+
+    #[test]
+    fn validates_doc_ids_and_clients() {
+        assert!(normalize_doc_id(&"a".repeat(64)).is_ok());
+        assert!(normalize_doc_id("abc").is_err());
+        assert!(normalize_client("device-abc_1").is_ok());
+        assert!(normalize_client("device/abc").is_err());
+        assert_eq!(normalize_target("").unwrap(), "all");
+    }
+}

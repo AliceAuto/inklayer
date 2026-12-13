@@ -1,0 +1,640 @@
+/*
+ * InkLayer PDF Sync for Obsidian.
+ *
+ * Obsidian's built-in PDF view caches the document. InkLayer updates the
+ * backing PDF incrementally, so the file on disk changes without the viewer
+ * necessarily re-reading it. This plugin polls the InkLayer document metadata
+ * at a low frequency and asks Obsidian to reload the active PDF when ink_rev
+ * changes.
+ *
+ * It also adds a send button to the PDF view header: one click offers the
+ * two available editing tiers, mobile (android/ios) and PC, and asks the
+ * server control plane (`POST /api/v1/control/open`) to open the same
+ * document at the current page on those devices.
+ *
+ * Install: copy this folder to <vault>/.obsidian/plugins/inklayer-pdf-sync/
+ * and enable "InkLayer PDF Sync" in Community plugins.
+ */
+const {
+  Menu,
+  Plugin,
+  PluginSettingTab,
+  Setting,
+  Notice,
+  TFile,
+  requestUrl,
+  setIcon,
+} = require("obsidian");
+
+const DEFAULTS = {
+  serverUrl: "http://127.0.0.1:7801",
+  token: "dev",
+  pollSeconds: 2,
+  refreshMode: "auto",
+};
+
+// The control plane only understands concrete kinds, so the "mobile" tier
+// fans out to both. A device receives the open request once per target.
+const REMOTE_TIERS = [
+  {
+    id: "mobile",
+    label: "移动端",
+    icon: "smartphone",
+    targets: ["android", "ios"],
+  },
+  { id: "pc", label: "PC", icon: "monitor", targets: ["pc"] },
+];
+const REMOTE_ACTION_ICON = "send";
+
+function sleep(ms) {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+function withTimeout(promise, ms, label) {
+  return new Promise((resolve, reject) => {
+    const timer = window.setTimeout(
+      () => reject(new Error(`${label}超时（${ms} ms）`)),
+      ms,
+    );
+    promise.then(
+      (value) => {
+        window.clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        window.clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
+}
+
+function trimUrl(value) {
+  return String(value || "").trim().replace(/\/+$/, "");
+}
+
+function describeError(error) {
+  if (!error) return "未知错误";
+  if (typeof error === "string") return error.trim() || "未知错误";
+  const message = typeof error.message === "string" ? error.message.trim() : "";
+  if (message) return message;
+  try {
+    const text = JSON.stringify(error);
+    if (text && text !== "{}") return text;
+  } catch (_) {
+    // Fall through to String().
+  }
+  const text = String(error);
+  return text && text !== "[object Object]" ? text : "未知错误";
+}
+
+class InkLayerPdfSyncPlugin extends Plugin {
+  async onload() {
+    await this.loadSettings();
+    this.target = null;
+    this.timer = null;
+    this.busy = false;
+    this.offline = false;
+    // view -> header action element, so the button can be removed on unload.
+    this.remoteButtons = new Map();
+
+    this.addSettingTab(new InkLayerPdfSyncSettingTab(this.app, this));
+    this.addCommand({
+      id: "refresh-active-pdf",
+      name: "刷新当前 PDF",
+      callback: () => this.tick(true),
+    });
+    this.addCommand({
+      id: "reload-target",
+      name: "重新读取当前 PDF 的 InkLayer 文档",
+      callback: () => {
+        this.target = null;
+        this.tick(true);
+      },
+    });
+
+    this.registerEvent(
+      this.app.workspace.on("active-leaf-change", () => this.onActiveLeafChanged()),
+    );
+    this.registerEvent(
+      this.app.workspace.on("file-open", () => this.onActiveLeafChanged()),
+    );
+    this.registerEvent(
+      this.app.workspace.on("layout-change", () => this.decoratePdfViews()),
+    );
+    this.app.workspace.onLayoutReady(() => {
+      this.restartTimer();
+      this.onActiveLeafChanged();
+      this.decoratePdfViews();
+    });
+  }
+
+  onunload() {
+    if (this.timer !== null) {
+      window.clearInterval(this.timer);
+      this.timer = null;
+    }
+    for (const element of this.remoteButtons.values()) {
+      try {
+        element.remove();
+      } catch (_) {
+        // The view may already be gone.
+      }
+    }
+    this.remoteButtons.clear();
+  }
+
+  async loadSettings() {
+    this.settings = Object.assign({}, DEFAULTS, await this.loadData());
+  }
+
+  async saveSettings() {
+    await this.saveData(this.settings);
+    this.restartTimer();
+    this.target = null;
+    this.tick(true);
+  }
+
+  restartTimer() {
+    if (this.timer !== null) {
+      window.clearInterval(this.timer);
+      this.timer = null;
+    }
+    const seconds = Math.max(1, Math.min(30, Number(this.settings.pollSeconds) || 2));
+    this.timer = window.setInterval(() => this.tick(false), seconds * 1000);
+    this.registerInterval(this.timer);
+  }
+
+  onActiveLeafChanged() {
+    this.target = null;
+    const pdf = this.activePdf();
+    if (pdf) this.decorateView(pdf.view);
+    // Delay until Obsidian has finished switching the leaf.
+    window.setTimeout(() => this.tick(false), 150);
+  }
+
+  activePdf() {
+    const leaf = this.app.workspace.activeLeaf;
+    const view = leaf && leaf.view;
+    const file = view && view.file;
+    if (!(file instanceof TFile) || file.extension.toLowerCase() !== "pdf") {
+      return null;
+    }
+    return { leaf, view, file };
+  }
+
+  absolutePath(file) {
+    const adapter = this.app.vault.adapter;
+    if (adapter && typeof adapter.getFullPath === "function") {
+      return adapter.getFullPath(file.path);
+    }
+    return file.path;
+  }
+
+  decoratePdfViews() {
+    for (const [view, element] of this.remoteButtons) {
+      if (!element.isConnected) this.remoteButtons.delete(view);
+    }
+    for (const leaf of this.app.workspace.getLeavesOfType("pdf")) {
+      if (leaf && leaf.view) this.decorateView(leaf.view);
+    }
+  }
+
+  decorateView(view) {
+    if (!view || this.remoteButtons.has(view)) return;
+    const isPdf =
+      (typeof view.getViewType === "function" && view.getViewType() === "pdf") ||
+      (view.file instanceof TFile &&
+        String(view.file.extension).toLowerCase() === "pdf");
+    if (!isPdf) return;
+
+    const title = "唤出在线设备编辑（移动 / PC）";
+    let element = null;
+    if (typeof view.addAction === "function") {
+      try {
+        element = view.addAction(REMOTE_ACTION_ICON, title, (event) => {
+          return this.openRemoteMenu(view, event);
+        });
+      } catch (_) {
+        element = null;
+      }
+    }
+    if (!element && view.containerEl) {
+      const host =
+        view.containerEl.querySelector(".view-actions") ||
+        view.containerEl.querySelector(".view-header");
+      if (host) {
+        element = document.createElement("div");
+        element.className = "clickable-icon view-action";
+        element.setAttribute("aria-label", title);
+        element.setAttribute("title", title);
+        setIcon(element, REMOTE_ACTION_ICON);
+        element.addEventListener("click", (event) => this.openRemoteMenu(view, event));
+        host.appendChild(element);
+      }
+    }
+    if (element) this.remoteButtons.set(view, element);
+  }
+
+  /**
+   * Single header button; the menu holds exactly two tiers: mobile / PC.
+   * It is built synchronously so a slow or unindexed server can never turn a
+   * click into "nothing happened".
+   */
+  openRemoteMenu(view, event) {
+    if (!(view && view.file instanceof TFile)) {
+      new Notice("InkLayer：当前视图没有可发送的 PDF");
+      return;
+    }
+    const menu = new Menu();
+    for (const tier of REMOTE_TIERS) {
+      menu.addItem((item) =>
+        item
+          .setTitle(`发送到${tier.label}`)
+          .setIcon(tier.icon)
+          .onClick(() => this.openOnTier(tier, view)),
+      );
+    }
+    if (event && typeof menu.showAtMouseEvent === "function") {
+      menu.showAtMouseEvent(event);
+    } else if (typeof menu.showAtPosition === "function") {
+      menu.showAtPosition({ x: 120, y: 120 });
+    }
+  }
+
+  async resolveDocId(file) {
+    if (
+      this.target &&
+      this.target.file &&
+      this.target.file.path === file.path &&
+      this.target.docId
+    ) {
+      return this.target.docId;
+    }
+    const path = this.absolutePath(file);
+    const base = trimUrl(this.settings.serverUrl);
+    const response = await withTimeout(
+      requestUrl({
+        url: `${base}/api/v1/docs/by-path?path=${encodeURIComponent(path)}`,
+        method: "GET",
+        headers: { Authorization: `Bearer ${this.settings.token}` },
+        throw: false,
+      }),
+      5000,
+      "读取 InkLayer 文档",
+    );
+    if (response.status !== 200) {
+      const detail =
+        response.json && response.json.error && response.json.error.message;
+      const hint =
+        response.status === 400 || response.status === 404
+          ? "；确认该路径在服务端宿主机存在、是 PDF 且服务端进程可读"
+          : "";
+      throw new Error(
+        `服务端无法打开此 PDF（${response.status}）：${path}` +
+          `${detail ? `（${detail}）` : ""}${hint}`,
+      );
+    }
+    return response.json.doc_id;
+  }
+
+  /**
+   * Obsidian's PDF view exposes a thenable `viewer` whose `child.pdfViewer`
+   * wraps the PDF.js viewer. The actual current page lives on
+   * `child.pdfViewer.pdfViewer.currentPageNumber`; older/newer builds may
+   * expose it one level up, so try both before the DOM fallback.
+   */
+  pageFromChild(child) {
+    const component = child && child.pdfViewer;
+    const pdf = component && (component.pdfViewer || component);
+    const candidates = [
+      pdf && pdf.currentPageNumber,
+      component && component.currentPageNumber,
+    ];
+    for (const candidate of candidates) {
+      const page = Number(candidate);
+      if (Number.isInteger(page) && page >= 1) return page;
+    }
+    return null;
+  }
+
+  currentPage(view) {
+    const viewer = view && view.viewer;
+    if (viewer && viewer.child) {
+      const page = this.pageFromChild(viewer.child);
+      if (page !== null) return page;
+    }
+    const page = this.pageFromChild(viewer);
+    if (page !== null) return page;
+
+    const container = view && view.containerEl;
+    const input =
+      container && container.querySelector
+        ? container.querySelector("#pageNumber, input.pdf-page-number")
+        : null;
+    const domPage = input ? Number(input.value) : NaN;
+    if (Number.isInteger(domPage) && domPage >= 1) return domPage;
+    return null;
+  }
+
+  async resolvePage(view) {
+    const page = this.currentPage(view);
+    if (page !== null) return page;
+    const viewer = view && view.viewer;
+    if (viewer && typeof viewer.then === "function") {
+      const child = await withTimeout(
+        new Promise((resolve) => viewer.then((value) => resolve(value))),
+        1200,
+        "等待 PDF 视图",
+      ).catch(() => null);
+      if (child) {
+        const loadedPage = this.pageFromChild(child);
+        if (loadedPage !== null) return loadedPage;
+      }
+    }
+    return 1;
+  }
+
+  async openOnTier(tier, view) {
+    const file = view && view.file;
+    if (!(file instanceof TFile)) {
+      new Notice("InkLayer：PDF 视图已关闭，无法发送");
+      return;
+    }
+    let docId;
+    let page;
+    try {
+      docId = await this.resolveDocId(file);
+      page = await this.resolvePage(view);
+    } catch (error) {
+      new Notice(
+        `InkLayer 唤出${tier.label}失败：${describeError(error)}`,
+        8000,
+      );
+      return;
+    }
+    let delivered = 0;
+    let queued = false;
+    const errors = [];
+    for (const target of tier.targets) {
+      try {
+        const result = await this.postControlOpen(docId, page, target);
+        delivered += Number(result.delivered) || 0;
+        queued = queued || Boolean(result.queued);
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    if (errors.length >= tier.targets.length) {
+      new Notice(
+        `InkLayer 唤出${tier.label}失败：${describeError(errors[0])}`,
+        8000,
+      );
+      return;
+    }
+    if (delivered > 0) {
+      const extra = delivered > 1 ? ` · ${delivered} 台` : "";
+      new Notice(`InkLayer 已唤出${tier.label}编辑 · 第 ${page} 页${extra}`);
+    } else if (queued) {
+      new Notice(
+        `InkLayer：${tier.label}不在线，已排队 5 分钟；上线后自动打开第 ${page} 页`,
+        6000,
+      );
+    } else {
+      new Notice(`InkLayer：请求已提交，${tier.label}尚未确认`, 6000);
+    }
+  }
+
+  async postControlOpen(docId, page, target) {
+    const base = trimUrl(this.settings.serverUrl);
+    const response = await withTimeout(
+      requestUrl({
+        url: `${base}/api/v1/control/open`,
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${this.settings.token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          doc_id: docId,
+          page,
+          target,
+          source: "obsidian",
+        }),
+        throw: false,
+      }),
+      6000,
+      "发送打开请求",
+    );
+    if (response.status !== 200) {
+      const detail =
+        response.json && response.json.error && response.json.error.message;
+      throw new Error(
+        `${response.status}${detail ? `：${detail}` : ""}`,
+      );
+    }
+    return response.json || {};
+  }
+
+  async resolveTarget(pdf) {
+    const path = this.absolutePath(pdf.file);
+    const base = trimUrl(this.settings.serverUrl);
+    const url = `${base}/api/v1/docs/by-path?path=${encodeURIComponent(path)}`;
+    const response = await requestUrl({
+      url,
+      method: "GET",
+      headers: { Authorization: `Bearer ${this.settings.token}` },
+      throw: false,
+    });
+    if (response.status !== 200) {
+      throw new Error(`InkLayer 未索引该 PDF (${response.status})`);
+    }
+    const doc = response.json;
+    return {
+      leaf: pdf.leaf,
+      view: pdf.view,
+      file: pdf.file,
+      path,
+      docId: doc.doc_id,
+      lastRev: null,
+    };
+  }
+
+  async tick(force) {
+    if (this.busy) return;
+    const pdf = this.activePdf();
+    if (!pdf) {
+      this.target = null;
+      return;
+    }
+    this.busy = true;
+    try {
+      if (!this.target || this.target.file.path !== pdf.file.path) {
+        this.target = await this.resolveTarget(pdf);
+        this.target.lastRev = await this.readRevision(this.target.docId);
+        this.offline = false;
+        return;
+      }
+      this.target.leaf = pdf.leaf;
+      this.target.view = pdf.view;
+      this.target.file = pdf.file;
+
+      const revision = await this.readRevision(this.target.docId);
+      this.offline = false;
+      if (this.target.lastRev === null) {
+        this.target.lastRev = revision;
+        return;
+      }
+      if (revision !== this.target.lastRev || force) {
+        this.target.lastRev = revision;
+        await this.refreshPdf(this.target);
+      }
+    } catch (error) {
+      if (!this.offline) {
+        this.offline = true;
+        new Notice(`InkLayer PDF Sync: ${describeError(error)}`);
+      }
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  async readRevision(docId) {
+    const base = trimUrl(this.settings.serverUrl);
+    const response = await requestUrl({
+      url: `${base}/api/v1/docs/${encodeURIComponent(docId)}`,
+      method: "GET",
+      headers: { Authorization: `Bearer ${this.settings.token}` },
+      throw: false,
+    });
+    if (response.status !== 200) {
+      throw new Error(`读取 InkLayer 文档失败 (${response.status})`);
+    }
+    const value = Number(response.json.ink_rev);
+    if (!Number.isFinite(value)) {
+      throw new Error("InkLayer 返回了无效的 ink_rev");
+    }
+    return value;
+  }
+
+  async refreshPdf(target) {
+    const leaf = target.leaf;
+    const view = target.view || (leaf && leaf.view);
+    if (!leaf || !view) return;
+
+    // Give Obsidian's own vault watcher a chance first: it may re-read the
+    // file without touching the current page/zoom.
+    this.app.vault.trigger("modify", target.file);
+
+    if (this.settings.refreshMode === "reopen") {
+      await this.reopenView(leaf, target.file);
+      new Notice("InkLayer PDF 已刷新");
+      return;
+    }
+
+    // Internal FileView hooks are stable at runtime across Obsidian PDF
+    // versions; try them before falling back to a full view reopen.
+    for (const method of ["onLoadFile", "loadFile", "reload", "load"]) {
+      if (typeof view[method] !== "function") continue;
+      try {
+        await view[method](target.file);
+        new Notice("InkLayer PDF 已刷新");
+        return;
+      } catch (_) {
+        // Try the next hook.
+      }
+    }
+
+    await this.reopenView(leaf, target.file);
+    new Notice("InkLayer PDF 已刷新");
+  }
+
+  async reopenView(leaf, file) {
+    const state = leaf.getViewState();
+    try {
+      await leaf.setViewState({ type: "empty", state: {} });
+      await sleep(60);
+    } catch (_) {
+      // Some Obsidian versions do not expose the empty view; the same-state
+      // set below still forces a FileView reload.
+    }
+    const next = Object.assign({}, state, { type: "pdf" });
+    next.state = Object.assign({}, state.state, { file: file.path });
+    await leaf.setViewState(next);
+  }
+}
+
+class InkLayerPdfSyncSettingTab extends PluginSettingTab {
+  constructor(app, plugin) {
+    super(app, plugin);
+    this.plugin = plugin;
+  }
+
+  display() {
+    const { containerEl } = this;
+    containerEl.empty();
+    containerEl.createEl("h2", { text: "InkLayer PDF Sync" });
+
+    new Setting(containerEl)
+      .setName("服务端地址")
+      .setDesc("InkLayer 服务端地址，例如 http://192.168.10.106:7801")
+      .addText((text) =>
+        text
+          .setPlaceholder(DEFAULTS.serverUrl)
+          .setValue(this.plugin.settings.serverUrl)
+          .onChange(async (value) => {
+            this.plugin.settings.serverUrl = value;
+            await this.plugin.saveSettings();
+          }),
+      );
+
+    new Setting(containerEl)
+      .setName("访问令牌")
+      .setDesc("与服务端 INKLAYER_TOKEN 一致")
+      .addText((text) => {
+        text.inputEl.type = "password";
+        text
+          .setPlaceholder("dev")
+          .setValue(this.plugin.settings.token)
+          .onChange(async (value) => {
+            this.plugin.settings.token = value;
+            await this.plugin.saveSettings();
+          });
+      });
+
+    new Setting(containerEl)
+      .setName("轮询间隔（秒）")
+      .setDesc("低频率检查 ink_rev；烘焙默认有 3 秒防抖，2 秒轮询足够。")
+      .addText((text) =>
+        text
+          .setPlaceholder("2")
+          .setValue(String(this.plugin.settings.pollSeconds))
+          .onChange(async (value) => {
+            const parsed = Math.max(1, Math.min(30, Number(value) || 2));
+            this.plugin.settings.pollSeconds = parsed;
+            await this.plugin.saveSettings();
+          }),
+      );
+
+    new Setting(containerEl)
+      .setName("刷新方式")
+      .setDesc("自动优先使用 PDF 视图内部重载；失败时重新打开视图。")
+      .addDropdown((dropdown) =>
+        dropdown
+          .addOption("auto", "自动")
+          .addOption("reopen", "重新打开视图")
+          .setValue(this.plugin.settings.refreshMode)
+          .onChange(async (value) => {
+            this.plugin.settings.refreshMode = value;
+            await this.plugin.saveSettings();
+          }),
+      );
+
+    containerEl.createEl("p", {
+      text: "提示：服务端必须能访问到 vault 中的 PDF 路径；在另一台机器上运行时请使用共享路径或把 PDF 放到服务端监听目录。",
+      cls: "setting-item-description",
+    });
+  }
+}
+
+module.exports = InkLayerPdfSyncPlugin;

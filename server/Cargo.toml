@@ -1,0 +1,70 @@
+[package]
+name = "inklayer-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Local-first single-writer PDF ink sync server"
+
+[[bin]]
+name = "inklayer-server"
+path = "src/main.rs"
+
+[lib]
+name = "inklayer_server"
+path = "src/lib.rs"
+
+[dependencies]
+inklayer-core = { path = "../inkcore" }
+
+axum = { version = "0.8", features = ["ws", "macros"] }
+tokio = { version = "1", features = ["full"] }
+tower-http = { version = "0.6", features = ["cors", "trace", "fs"] }
+tower = "0.5"
+
+yrs = "0.18"
+
+lopdf = "0.34"
+flate2 = "1"
+
+pdfium-render = "0.8"
+image = { version = "0.25", default-features = false, features = ["png", "webp", "jpeg"] }
+
+sqlx = { version = "0.8", default-features = false, features = [
+  "runtime-tokio",
+  "sqlite",
+  "migrate",
+  "macros",
+] }
+
+blake3 = "1"
+notify = "7"
+dashmap = "6"
+moka = { version = "0.12", features = ["sync"] }
+fs2 = "0.4"
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4", "v7", "serde"] }
+hex = "0.4"
+bytes = "1"
+
+anyhow = "1"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+zstd = "0.13"
+futures-util = "0.3"
+parking_lot = "0.12"
+percent-encoding = "2"
+ab_glyph = "0.2.33"
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["full", "test-util"] }
+
+[features]
+default = []
+# Enables a subprocess-isolated pdfium renderer (documented in ARCHITECTURE §10.1).
+render-process-isolation = []

@@ -1,0 +1,25 @@
+[package]
+name = "inklayer-desktop"
+version = "0.2.1"
+description = "InkLayer Tauri 2.0 desktop and mobile shell"
+edition = "2021"
+rust-version = "1.85"
+
+[lib]
+name = "inklayer_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-deep-link = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri-plugin-single-instance = "2"
+
+# Tauri owns its own build graph; keep it out of the server workspace.
+[workspace]

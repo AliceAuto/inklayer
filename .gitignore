@@ -1,0 +1,85 @@
+# dependencies
+node_modules/
+.pnpm-store/
+.pub-cache/
+.pub/
+
+# build outputs
+dist/
+build/
+coverage/
+target/
+client/src-tauri/target/
+client/src-tauri/gen/
+client_flutter/build/
+client_flutter/windows/flutter/ephemeral/
+client_flutter/android/.gradle/
+client_flutter/ios/Pods/
+client_flutter/ios/.symlinks/
+client_flutter/ios/Flutter/Generated.xcconfig
+client_flutter/ios/Flutter/flutter_export_environment.sh
+client_flutter/ios/Flutter/ephemeral/
+client_flutter/macos/Flutter/ephemeral/
+client_flutter/linux/flutter/ephemeral/
+
+# flutter
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+client_flutter/android/local.properties
+client_flutter/android/key.properties
+client_flutter/android/app/debug/
+client_flutter/android/app/profile/
+client_flutter/android/app/release/
+
+# tauri / vite
+.vite/
+*.tsbuildinfo
+
+# locally built release artifacts (published via GitHub Releases / self-hosted channel)
+artifacts/
+releases/
+
+# pdfium runtime (downloaded, not vendored)
+pdfium/
+
+# local end-to-end test sandbox
+.e2e/
+.demo/
+
+# runtime data (self-hosted index & locks)
+data/
+.inklayer/
+
+# signing material — never commit
+*.keystore
+*.jks
+*.p12
+*.pfx
+*.pem
+key.properties
+
+# env
+.env
+.env.*
+!.env.example
+
+# local diagnostics
+window*.xml
+*.pid
+
+# local agent/workspace metadata
+.zcode/
+.screenshots/
+
+# os / editor
+.DS_Store
+Thumbs.db
+*.log
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+
+# local test output (fixtures are tracked on purpose)
+server/tests/fixtures/generated/

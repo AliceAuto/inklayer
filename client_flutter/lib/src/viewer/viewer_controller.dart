@@ -1,0 +1,1536 @@
+/// One open document: viewport, tools, input state machine and sync.
+library;
+
+import 'dart:async';
+import 'dart:math' as math;
+import 'dart:ui' show Size;
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/scheduler.dart';
+import 'package:uuid/uuid.dart';
+
+import '../api/api_client.dart';
+import '../core/geometry/coord_transformer.dart';
+import '../core/geometry/gestures.dart';
+import '../core/gestures/ink_predictor.dart';
+import '../core/gestures/prediction_tuner.dart';
+import '../core/model/ink.dart';
+import '../core/sync/wire.dart';
+import '../models/doc.dart';
+import '../platform/ink_telemetry.dart';
+import '../render/ink_page.dart';
+import '../render/tile_source.dart';
+import '../rust/api/store.dart';
+import '../sync/local_state_store.dart';
+import '../sync/sync_controller.dart';
+
+enum ViewerTool { pen, highlighter, marker, eraser }
+
+const double _palmWindowMs = 500;
+const double _palmContactPx = 60;
+const int _maxActivePoints = 8192;
+
+class BrushSettings {
+  BrushSettings({
+    this.penWidth = 2.2,
+    this.highlighterWidth = 14,
+    this.markerWidth = 4.5,
+    this.eraserRadius = 6,
+    this.penColor = 0x111827ff,
+    this.highlighterColor = 0xffd400ff,
+    this.markerColor = 0x2563ebff,
+  });
+
+  double penWidth;
+  double highlighterWidth;
+  double markerWidth;
+  double eraserRadius;
+  int penColor;
+  int highlighterColor;
+  int markerColor;
+
+  double widthFor(ViewerTool tool) => switch (tool) {
+    ViewerTool.pen => penWidth,
+    ViewerTool.highlighter => highlighterWidth,
+    ViewerTool.marker => markerWidth,
+    ViewerTool.eraser => eraserRadius,
+  };
+
+  int colorFor(ViewerTool tool) => switch (tool) {
+    ViewerTool.pen => penColor,
+    ViewerTool.highlighter => highlighterColor,
+    ViewerTool.marker => markerColor,
+    ViewerTool.eraser => 0,
+  };
+}
+
+class _PanGesture {
+  _PanGesture(this.startViewport, this.startPoint);
+
+  final Viewport startViewport;
+  final Pt startPoint;
+}
+
+class _PinchGesture {
+  _PinchGesture(
+    this.startViewport,
+    this.startMid,
+    this.startDistance,
+    this.startPointers,
+  );
+
+  final Viewport startViewport;
+  final Pt startMid;
+  final double startDistance;
+  final Map<int, Pt> startPointers;
+}
+
+class UndoEntry {
+  UndoEntry({
+    this.added = const <String>[],
+    this.deleted = const <String>[],
+    this.texts = const <TextAnnotation>[],
+  });
+
+  final List<String> added;
+  final List<String> deleted;
+  final List<TextAnnotation> texts;
+}
+
+/// MVC controller for the viewer. Rendering is delegated to [InkPageModel] and
+/// [PagePainter]; network/CRDT to [SyncController].
+class ViewerController extends ChangeNotifier {
+  ViewerController._({
+    required this.api,
+    required DocManifest manifest,
+    required this.docId,
+    required this.author,
+    required this.serverUrl,
+    required this.token,
+    required this.localState,
+    required this.deviceKind,
+    this.onUpdateAvailable,
+    this.onTextRequest,
+    this.onTextEditRequest,
+    this.forceTouchPan = false,
+    int initialPage = 1,
+  }) : _manifest = manifest,
+       _pageIndex = _clampPage(manifest, initialPage),
+       transformer = CoordTransformer(
+         _pageBoxFor(manifest, _clampPage(manifest, initialPage)),
+       );
+
+  static Future<ViewerController> open({
+    required ApiClient api,
+    required DocManifest manifest,
+    required String docId,
+    required String author,
+    required String serverUrl,
+    required String token,
+    required int deviceKind,
+    LocalStateStore? localState,
+    VoidCallback? onUpdateAvailable,
+    ValueChanged<Pt>? onTextRequest,
+    ValueChanged<TextAnnotation>? onTextEditRequest,
+    bool forceTouchPan = false,
+    int initialPage = 1,
+  }) async {
+    final controller = ViewerController._(
+      api: api,
+      manifest: manifest,
+      docId: docId,
+      author: author,
+      serverUrl: serverUrl,
+      token: token,
+      localState: localState ?? LocalStateStore(),
+      deviceKind: deviceKind,
+      onUpdateAvailable: onUpdateAvailable,
+      onTextRequest: onTextRequest,
+      onTextEditRequest: onTextEditRequest,
+      forceTouchPan: forceTouchPan,
+      initialPage: initialPage,
+    );
+    await controller._initialize();
+    return controller;
+  }
+
+  final ApiClient api;
+  final String docId;
+  final String author;
+  final String serverUrl;
+  final String token;
+  final LocalStateStore localState;
+  final int deviceKind;
+  final VoidCallback? onUpdateAvailable;
+  final ValueChanged<Pt>? onTextRequest;
+  final ValueChanged<TextAnnotation>? onTextEditRequest;
+
+  /// Tablets keep one finger for panning; only a pen/mouse draws.
+  final bool forceTouchPan;
+
+  final InkPageModel ink = InkPageModel();
+  final BrushSettings brushes = BrushSettings();
+  final List<UndoEntry> _undoStack = <UndoEntry>[];
+
+  DocManifest _manifest;
+  int _pageIndex;
+  CoordTransformer transformer;
+  TileSource? _tileSource;
+  SyncController? _sync;
+  InkStore? _store;
+
+  SyncStatus _status = SyncStatus.offline;
+  String? _error;
+  ViewerTool _tool = ViewerTool.pen;
+  double _zoom = 1;
+  double _canvasWidth = 1;
+  double _canvasHeight = 1;
+  double _devicePixelRatio = 1;
+  bool _firstLayout = true;
+
+  int? _pointerId;
+  int? _panPointerId;
+  bool _erasing = false;
+  bool _penDetected = false;
+  bool _penActive = false;
+  int _lastPenAt = 0;
+  double? _pressureEma;
+  int _strokeStartedAt = 0;
+  ActiveInk? _active;
+  Pt? _eraserHover;
+  final InkPredictor _predictor = InkPredictor();
+  PredictionTuner? _predictionTuner;
+  final List<TimedInkSample> _strokeTimedSamples = <TimedInkSample>[];
+  int _lastPredictionSampleAtMs = 0;
+  double _frameBudgetMs = 8.3;
+  double _frameCostMs = 0;
+  double _predictionQuality = 1.0;
+  bool _liveSendScheduled = false;
+  bool _textPlacement = false;
+  bool _predictionEnabled = true;
+  bool _predictionDebug = false;
+  bool _nativeInkEnabled = false;
+  double _predictionGain = 1.0;
+  double _predictionHorizonMs = 8.0;
+  _PanGesture? _pan;
+  _PinchGesture? _pinch;
+  final Map<int, Pt> _touchPoints = <int, Pt>{};
+  final Map<String, Timer> _liveTimers = <String, Timer>{};
+  final Map<String, int> _selfLive = <String, int>{};
+
+  Timer? _persistTimer;
+  Timer? _liveExpiryTimer;
+  bool _disposed = false;
+
+  DocManifest get manifest => _manifest;
+
+  int get pageIndex => _pageIndex;
+
+  int get pageCount => _manifest.pageCount;
+
+  TileSource? get tileSource => _tileSource;
+
+  SyncController? get sync => _sync;
+
+  SyncStatus get status => _status;
+
+  String? get error => _error;
+
+  ViewerTool get tool => _tool;
+
+  bool get predictionEnabled => _predictionEnabled;
+
+  bool get textPlacement => _textPlacement;
+
+  void toggleTextPlacement() {
+    _textPlacement = !_textPlacement;
+    if (_textPlacement) {
+      _clearPrediction();
+      _predictor.clear();
+    }
+    notifyListeners();
+  }
+
+  /// Called after brush width/color fields are edited in the settings dialog.
+  void refreshBrushSettings() => notifyListeners();
+
+  bool get predictionDebug => _predictionDebug;
+
+  bool get predictionVisible => ink.prediction != null;
+
+  Pt? get eraserHover => _eraserHover;
+
+  /// The eraser hit test uses a screen-space radius, so the preview radius is
+  /// exactly the same number the hit test uses.
+  double get eraserRadiusPx => brushes.eraserRadius;
+
+  void updateEraserHover(Pt point) {
+    if (_tool != ViewerTool.eraser) {
+      clearEraserHover();
+      return;
+    }
+    final previous = _eraserHover;
+    if (previous != null &&
+        (previous.x - point.x).abs() < 0.35 &&
+        (previous.y - point.y).abs() < 0.35) {
+      return;
+    }
+    _eraserHover = point;
+    notifyListeners();
+  }
+
+  void clearEraserHover() {
+    if (_eraserHover == null) return;
+    _eraserHover = null;
+    notifyListeners();
+  }
+
+  int get activeSampleCount => _active?.points.length ?? 0;
+
+  double get predictionLeadPx {
+    final predicted = ink.prediction;
+    if (predicted == null || predicted.points.length < 2) return 0;
+    final first = predicted.points.first;
+    final last = predicted.points.last;
+    final a = transformer.canonicalToScreen(first.x, first.y);
+    final b = transformer.canonicalToScreen(last.x, last.y);
+    final dx = b.x - a.x;
+    final dy = b.y - a.y;
+    return math.sqrt(dx * dx + dy * dy);
+  }
+
+  bool get nativeInkEnabled => _nativeInkEnabled;
+
+  void setNativeInkEnabled(bool enabled) {
+    if (_nativeInkEnabled == enabled) return;
+    _nativeInkEnabled = enabled;
+    notifyListeners();
+  }
+
+  /// Optional hit test for floating UI chrome (tool dock, banners). Pointer
+  /// events that land on chrome must never start ink, even if a platform
+  /// delivers a duplicate event or a gap in an overlay.
+  bool Function(Offset globalPosition)? _pointerGuard;
+
+  void setPointerGuard(bool Function(Offset globalPosition)? guard) {
+    _pointerGuard = guard;
+  }
+
+  bool _blockedByChrome(Offset globalPosition) {
+    final guard = _pointerGuard;
+    return guard != null && guard(globalPosition);
+  }
+
+  /// 0.5x–2.0x lead budget. The UI exposes this as a phone-friendly slider.
+  double get predictionGain => _predictionGain;
+
+  void setPredictionGain(double value) {
+    final next = value.clamp(0.5, 2.0).toDouble();
+    if ((next - _predictionGain).abs() < 0.001) return;
+    _predictionGain = next;
+    _clearPrediction();
+    notifyListeners();
+  }
+
+  /// Toggles render-only leading-edge prediction. Disabling it never affects
+  /// committed points; it only removes the translucent tail.
+  void setPredictionEnabled(bool enabled) {
+    if (_predictionEnabled == enabled) return;
+    _predictionEnabled = enabled;
+    if (!enabled) {
+      _clearPrediction();
+    } else if (_active != null) {
+      _lastPredictionSampleAtMs = DateTime.now().millisecondsSinceEpoch;
+    }
+    notifyListeners();
+  }
+
+  /// Diagnostic mode: paint the predicted tail in opaque magenta. Hidden from
+  /// normal UI; Ctrl+Shift+P toggles it for latency tuning.
+  void togglePredictionDebug() {
+    _predictionDebug = !_predictionDebug;
+    _clearPrediction();
+    notifyListeners();
+  }
+
+  double get zoom => _zoom;
+
+  bool get canUndo => _undoStack.isNotEmpty;
+
+  TilePageInfo get tilePage {
+    final page = _currentPage;
+    return TilePageInfo(
+      index: page.index,
+      pageBox: _pageBoxFor(_manifest, page.index),
+      epoch: _manifest.epoch,
+      contentTag: _manifest.contentHash,
+    );
+  }
+
+  ManifestPage get _currentPage {
+    final pages = _manifest.pages;
+    if (pages.isEmpty) {
+      return const ManifestPage(
+        index: 1,
+        width: 1,
+        height: 1,
+        displayWidth: 1,
+        displayHeight: 1,
+        cropbox: <double>[0, 0, 1, 1],
+        rotation: 0,
+        objectId: '',
+      );
+    }
+    return pages.firstWhere(
+      (page) => page.index == _pageIndex,
+      orElse: () => pages.first,
+    );
+  }
+
+  Future<void> _initialize() async {
+    _store = createStore(docId: docId);
+    final cached = await localState.load(docId);
+    if (cached != null && cached.isNotEmpty) {
+      try {
+        _store!.loadState(bytes: cached);
+      } catch (_) {
+        // A corrupt local cache must not prevent opening the server document.
+      }
+    }
+    await _refreshSnapshot();
+    _tileSource = TileSource(
+      baseUrl: serverUrl,
+      docId: docId,
+      token: token,
+      cacheLimit: defaultTargetPlatform == TargetPlatform.android ? 64 : 96,
+    );
+    _sync = SyncController(
+      serverUrl: serverUrl,
+      docIdHex: docId,
+      token: token,
+      store: _store!,
+      deviceName: author,
+      deviceKind: deviceKind,
+      callbacks: SyncCallbacks(
+        onStatus: (status) {
+          _status = status;
+          notifyListeners();
+        },
+        onWelcome: (info) {
+          if (info.epoch != _manifest.epoch) {
+            unawaited(_refreshManifest());
+          }
+        },
+        onRemoteInkChanged: (_) {
+          unawaited(_refreshSnapshot());
+          _schedulePersist();
+        },
+        onLiveStroke: _onRemoteLive,
+        onDocEvent: _onDocEvent,
+        onError: (message) {
+          _error = message;
+          notifyListeners();
+        },
+      ),
+    );
+    await _sync!.connect();
+    _refreshTileSourceListeners();
+    SchedulerBinding.instance.addTimingsCallback(_onFrameTimings);
+    notifyListeners();
+  }
+
+  void _refreshTileSourceListeners() {
+    final source = _tileSource;
+    if (source == null) return;
+    source.revision.addListener(_onTilesChanged);
+  }
+
+  void _onTilesChanged() {
+    if (!_disposed) notifyListeners();
+  }
+
+  void attachViewport(Size size, double devicePixelRatio) {
+    if (size.width <= 0 || size.height <= 0) return;
+    final changed =
+        size.width != _canvasWidth ||
+        size.height != _canvasHeight ||
+        devicePixelRatio != _devicePixelRatio;
+    _canvasWidth = size.width;
+    _canvasHeight = size.height;
+    _devicePixelRatio = devicePixelRatio;
+    _frameBudgetMs = _frameDurationMs();
+    if (!changed) return;
+    if (_firstLayout) {
+      _firstLayout = false;
+      fitPage();
+    } else {
+      notifyListeners();
+    }
+  }
+
+  void fitPage() {
+    final display = transformer.displaySize;
+    final availableWidth = math.max(1.0, _canvasWidth - 48);
+    final availableHeight = math.max(1.0, _canvasHeight - 48);
+    final scale = math
+        .min(availableWidth / display.width, availableHeight / display.height)
+        .clamp(MIN_SCALE, 8.0);
+    final panX = (_canvasWidth - display.width * scale) / 2;
+    final panY = (_canvasHeight - display.height * scale) / 2;
+    _setViewport(Viewport(scale: scale, panX: panX, panY: panY));
+  }
+
+  void zoomBy(double factor) {
+    zoomAt(factor, Pt(_canvasWidth / 2, _canvasHeight / 2));
+  }
+
+  void zoomAt(double factor, Pt focal) {
+    final before = transformer.screenToCanonical(focal.x, focal.y);
+    final scale = (transformer.scale * factor).clamp(MIN_SCALE, MAX_SCALE);
+    final probe = CoordTransformer(transformer.page, Viewport(scale: scale));
+    final mapped = probe.canonicalToScreen(before.x, before.y);
+    _setViewport(
+      Viewport(
+        scale: scale,
+        panX: focal.x - mapped.x,
+        panY: focal.y - mapped.y,
+      ),
+    );
+  }
+
+  void resetZoom() {
+    zoomAt(1.0 / transformer.scale, Pt(_canvasWidth / 2, _canvasHeight / 2));
+  }
+
+  void _setViewport(Viewport viewport) {
+    transformer.setViewport(viewport);
+    _zoom = transformer.scale;
+    notifyListeners();
+  }
+
+  void goToPage(int page) {
+    final maxPage = pageCount < 1 ? 1 : pageCount;
+    final clamped = page < 1 ? 1 : (page > maxPage ? maxPage : page);
+    if (clamped == _pageIndex) return;
+    _clearPrediction();
+    _predictor.clear();
+    _pageIndex = clamped;
+    final pageBox = _pageBoxFor(_manifest, clamped);
+    final currentScale = transformer.scale;
+    transformer = CoordTransformer(pageBox);
+    _fitAfterPageChange(currentScale);
+    _refreshSnapshot();
+    notifyListeners();
+  }
+
+  void _fitAfterPageChange(double scale) {
+    final display = transformer.displaySize;
+    final panX = (_canvasWidth - display.width * scale) / 2;
+    final panY = (_canvasHeight - display.height * scale) / 2;
+    transformer.setViewport(Viewport(scale: scale, panX: panX, panY: panY));
+    _zoom = transformer.scale;
+  }
+
+  void setTool(ViewerTool tool) {
+    if (_tool == tool) return;
+    if (_active != null) _commitActive();
+    _clearPrediction();
+    _predictor.clear();
+    if (tool != ViewerTool.eraser) _eraserHover = null;
+    _textPlacement = false;
+    _tool = tool;
+    notifyListeners();
+  }
+
+  TextAnnotation? _hitTextAt(Pt point) {
+    for (final text in ink.texts.reversed) {
+      final lines = text.text.split('\n').length;
+      final height = text.fontSize * 1.35 * lines;
+      if (point.x >= text.x - 4 &&
+          point.x <= text.x + text.width + 4 &&
+          point.y >= text.y - height - 4 &&
+          point.y <= text.y + 4) {
+        return text;
+      }
+    }
+    return null;
+  }
+
+  void updateText(
+    TextAnnotation existing, {
+    required String text,
+    required double fontSize,
+  }) {
+    final value = text.trim();
+    final store = _store;
+    if (value.isEmpty || store == null) return;
+    final record = TextView(
+      id: existing.id,
+      page: existing.page,
+      x: existing.x,
+      y: existing.y,
+      width: existing.width,
+      fontSize: fontSize.clamp(6.0, 96.0),
+      color: existing.color,
+      text: value,
+      created: existing.created,
+      author: existing.author,
+    );
+    try {
+      final update = store.insertText(text: record);
+      _sync?.sendLocalUpdate(update);
+      _undoStack.add(UndoEntry(texts: <TextAnnotation>[existing]));
+      unawaited(_refreshSnapshot());
+      _schedulePersist();
+    } catch (error) {
+      _error = '更新文本失败：$error';
+    }
+    notifyListeners();
+  }
+
+  void insertText({
+    required String text,
+    required double x,
+    required double y,
+    double width = 220,
+    double fontSize = 14,
+    int? color,
+  }) {
+    final value = text.trim();
+    final store = _store;
+    if (value.isEmpty || store == null) return;
+    final record = TextView(
+      id: const Uuid().v7(),
+      page: _pageIndex,
+      x: quantize(x),
+      y: quantize(y),
+      width: width.clamp(24.0, 2000.0),
+      fontSize: fontSize.clamp(6.0, 96.0),
+      color: color ?? brushes.penColor,
+      text: value,
+      created: DateTime.now().millisecondsSinceEpoch,
+      author: author,
+    );
+    try {
+      final update = store.insertText(text: record);
+      _sync?.sendLocalUpdate(update);
+      _undoStack.add(UndoEntry(added: <String>[record.id]));
+      unawaited(_refreshSnapshot());
+      _schedulePersist();
+    } catch (error) {
+      _error = '插入文本失败：$error';
+    }
+    notifyListeners();
+  }
+
+  void undo() {
+    if (_undoStack.isEmpty) return;
+    final entry = _undoStack.removeLast();
+    final store = _store;
+    if (store == null) return;
+    try {
+      if (entry.added.isNotEmpty) {
+        final update = store.deleteIds(ids: entry.added);
+        _sync?.sendLocalUpdate(update);
+      }
+      if (entry.deleted.isNotEmpty) {
+        final update = store.restoreIds(ids: entry.deleted);
+        _sync?.sendLocalUpdate(update);
+      }
+      for (final text in entry.texts) {
+        final update = store.insertText(
+          text: TextView(
+            id: text.id,
+            page: text.page,
+            x: text.x,
+            y: text.y,
+            width: text.width,
+            fontSize: text.fontSize,
+            color: text.color,
+            text: text.text,
+            created: text.created,
+            author: text.author,
+          ),
+        );
+        _sync?.sendLocalUpdate(update);
+      }
+      unawaited(_refreshSnapshot());
+      _schedulePersist();
+    } catch (error) {
+      _error = '撤销失败：$error';
+    }
+    notifyListeners();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Pointer input
+  // ---------------------------------------------------------------------------
+
+  void onPointerDown(PointerDownEvent event) {
+    if (_blockedByChrome(event.position)) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final local = event.localPosition;
+    final point = Pt(local.dx, local.dy);
+    final isPen =
+        event.kind == PointerDeviceKind.stylus ||
+        event.kind == PointerDeviceKind.invertedStylus;
+    final isTouch = event.kind == PointerDeviceKind.touch;
+    final isMouse = event.kind == PointerDeviceKind.mouse;
+
+    if (_textPlacement) {
+      if (isMouse && event.buttons & kSecondaryMouseButton != 0) {
+        _textPlacement = false;
+        notifyListeners();
+        return;
+      }
+      final canonical = transformer.screenToCanonical(point.x, point.y);
+      if (canonical.x.isFinite && canonical.y.isFinite) {
+        final existing = _hitTextAt(canonical);
+        if (existing != null) {
+          onTextEditRequest?.call(existing);
+        } else {
+          onTextRequest?.call(canonical);
+        }
+      }
+      notifyListeners();
+      return;
+    }
+
+    if (isPen) {
+      _penDetected = true;
+      _penActive = true;
+      _lastPenAt = now;
+      _cancelActive();
+      _pan = null;
+      _pinch = null;
+      _panPointerId = null;
+      _touchPoints.clear();
+      _pointerId = event.pointer;
+    } else if (isTouch) {
+      if (_penActive) {
+        if (now - _lastPenAt < 1500) return;
+        _penActive = false;
+      }
+      if ((_penActive || now - _lastPenAt < _palmWindowMs) &&
+          event.radiusMajor * 2 > _palmContactPx) {
+        return;
+      }
+      _touchPoints[event.pointer] = point;
+      if (_touchPoints.length >= 2) {
+        _beginPinch();
+        return;
+      }
+      if (forceTouchPan || _penDetected || now - _lastPenAt < _palmWindowMs) {
+        _beginPan(point);
+        return;
+      }
+      _pointerId = event.pointer;
+    } else if (isMouse) {
+      if (event.buttons & kSecondaryMouseButton != 0 ||
+          event.buttons & kMiddleMouseButton != 0) {
+        _beginMousePan(event.pointer, point);
+        return;
+      }
+      if (event.buttons & kPrimaryMouseButton == 0) return;
+      _pointerId = event.pointer;
+    }
+
+    if (_tool == ViewerTool.eraser) {
+      _erasing = true;
+      updateEraserHover(point);
+      _eraseAt(point);
+      return;
+    }
+    _startStroke(event, point, isPen: isPen, isTouch: isTouch);
+  }
+
+  void onPointerMove(PointerMoveEvent event) {
+    final local = event.localPosition;
+    final point = Pt(local.dx, local.dy);
+    final isTouch = event.kind == PointerDeviceKind.touch;
+    if (isTouch && _touchPoints.containsKey(event.pointer)) {
+      _touchPoints[event.pointer] = point;
+      if (_pinch != null) {
+        _updatePinch();
+        return;
+      }
+      if (_pan != null) {
+        _updatePan(point);
+        return;
+      }
+    }
+    if (_panPointerId == event.pointer && _pan != null) {
+      _updatePan(point);
+      return;
+    }
+    if (_pointerId != event.pointer) return;
+    if (_erasing) {
+      updateEraserHover(point);
+      _eraseAt(point);
+      return;
+    }
+    final active = _active;
+    if (active == null) return;
+    final canonical = transformer.screenToCanonical(point.x, point.y);
+    final sample = _samplePoint(
+      canonical: canonical,
+      event: event,
+      isPen:
+          event.kind == PointerDeviceKind.stylus ||
+          event.kind == PointerDeviceKind.invertedStylus,
+      isTouch: isTouch,
+    );
+    if (sample == null) return;
+    final last = active.points.isEmpty ? null : active.points.last;
+    if (last != null &&
+        math.pow(sample.x - last.x, 2) + math.pow(sample.y - last.y, 2) <
+            0.0025) {
+      return;
+    }
+    active.addPoint(sample);
+    if (active.points.length >= _maxActivePoints) {
+      final reduced = <InkPoint>[];
+      for (var index = 0; index < active.points.length; index += 2) {
+        reduced.add(active.points[index]);
+      }
+      if (reduced.last != active.points.last) reduced.add(active.points.last);
+      active.points
+        ..clear()
+        ..addAll(reduced);
+      active.rebuildOutline();
+      _predictor.clear();
+      _strokeTimedSamples.clear();
+    }
+    _sendLive(active);
+    _strokeTimedSamples.add(
+      TimedInkSample(point: sample, micros: event.timeStamp.inMicroseconds),
+    );
+    _updatePrediction(active, sample, event.timeStamp.inMicroseconds);
+    InkTelemetry.instance.addSample(
+      eventMicros: event.timeStamp.inMicroseconds,
+      x: sample.x,
+      y: sample.y,
+      pressure: sample.pressure,
+      predicted: ink.prediction != null,
+      leadPx: predictionLeadPx,
+      confidence: _predictor.confidence,
+    );
+    ink.touchActive();
+  }
+
+  void onPointerUp(PointerUpEvent event) {
+    final isPen =
+        event.kind == PointerDeviceKind.stylus ||
+        event.kind == PointerDeviceKind.invertedStylus;
+    if (isPen) {
+      _penActive = false;
+      _lastPenAt = DateTime.now().millisecondsSinceEpoch;
+    }
+    if (_panPointerId == event.pointer) {
+      _panPointerId = null;
+      _pan = null;
+      _pointerId = null;
+      return;
+    }
+    if (_touchPoints.remove(event.pointer) != null) {
+      if (_pinch != null) {
+        _pinch = null;
+        if (_touchPoints.length == 1) {
+          final remaining = _touchPoints.values.first;
+          _beginPan(remaining);
+        } else if (_touchPoints.isEmpty) {
+          _pointerId = null;
+        }
+        return;
+      }
+      if (_pan != null && _touchPoints.isEmpty) {
+        _pan = null;
+        _pointerId = null;
+        return;
+      }
+    }
+    if (_pointerId != event.pointer) return;
+    _pointerId = null;
+    if (_erasing) {
+      _erasing = false;
+      if (event.kind != PointerDeviceKind.mouse) {
+        _eraserHover = null;
+      }
+      notifyListeners();
+      return;
+    }
+    _commitActive();
+  }
+
+  void onPointerCancel(PointerCancelEvent event) {
+    _eraserHover = null;
+    if (_pointerId == event.pointer) {
+      _pointerId = null;
+      _clearPrediction();
+      _predictor.clear();
+      _active = null;
+      ink.setActive(null);
+    }
+    _touchPoints.remove(event.pointer);
+    if (_pinch != null && _touchPoints.length < 2) _pinch = null;
+    if (_pan != null && _touchPoints.isEmpty) {
+      _pan = null;
+      _panPointerId = null;
+    }
+    _erasing = false;
+    notifyListeners();
+  }
+
+  void onPointerSignal(PointerSignalEvent event) {
+    if (_blockedByChrome(event.position)) return;
+    if (event is! PointerScrollEvent) return;
+    final local = event.localPosition;
+    final factor = math.exp(-event.scrollDelta.dy * 0.0015);
+    zoomAt(factor, Pt(local.dx, local.dy));
+  }
+
+  void _beginPan(Pt point) {
+    _pinch = null;
+    _pan = _PanGesture(
+      Viewport(
+        scale: transformer.scale,
+        panX: transformer.pan.x,
+        panY: transformer.pan.y,
+      ),
+      point,
+    );
+    _pointerId = null;
+  }
+
+  void _beginMousePan(int pointer, Pt point) {
+    _pinch = null;
+    _pan = _PanGesture(
+      Viewport(
+        scale: transformer.scale,
+        panX: transformer.pan.x,
+        panY: transformer.pan.y,
+      ),
+      point,
+    );
+    _touchPoints.clear();
+    _pointerId = pointer;
+    _panPointerId = pointer;
+  }
+
+  void _updatePan(Pt point) {
+    final pan = _pan;
+    if (pan == null) return;
+    final viewport = pinchToViewport(
+      transformer.page,
+      pan.startViewport,
+      pan.startPoint,
+      point,
+      1,
+    );
+    _setViewport(viewport);
+  }
+
+  void _beginPinch() {
+    if (_touchPoints.length < 2) return;
+    final points = _touchPoints.values.toList(growable: false);
+    final mid = midpoint(points[0], points[1]);
+    _pan = null;
+    _pinch = _PinchGesture(
+      Viewport(
+        scale: transformer.scale,
+        panX: transformer.pan.x,
+        panY: transformer.pan.y,
+      ),
+      mid,
+      math.max(1, distance(points[0], points[1])),
+      Map<int, Pt>.of(_touchPoints),
+    );
+    _pointerId = null;
+  }
+
+  void _updatePinch() {
+    final pinch = _pinch;
+    if (pinch == null || _touchPoints.length < 2) return;
+    final ids = _touchPoints.keys.toList();
+    final first = _touchPoints[ids[0]];
+    final second = _touchPoints[ids[1]];
+    if (first == null || second == null) return;
+    final currentMid = midpoint(first, second);
+    final ratio = math.max(1, distance(first, second)) / pinch.startDistance;
+    _setViewport(
+      pinchToViewport(
+        transformer.page,
+        pinch.startViewport,
+        pinch.startMid,
+        currentMid,
+        ratio,
+      ),
+    );
+  }
+
+  void _startStroke(
+    PointerDownEvent event,
+    Pt screen, {
+    required bool isPen,
+    required bool isTouch,
+  }) {
+    final canonical = transformer.screenToCanonical(screen.x, screen.y);
+    final tool = switch (_tool) {
+      ViewerTool.pen => Tool.pen,
+      ViewerTool.highlighter => Tool.highlighter,
+      ViewerTool.marker => Tool.marker,
+      ViewerTool.eraser => Tool.pen,
+    };
+    final active = ActiveInk(
+      id: const Uuid().v7(),
+      tool: tool,
+      color: brushes.colorFor(_tool),
+      width: brushes.widthFor(_tool),
+      startedAt: DateTime.now().millisecondsSinceEpoch,
+    );
+    _strokeStartedAt = DateTime.now().millisecondsSinceEpoch;
+    _pressureEma = null;
+    _predictor.clear();
+    _predictionHorizonMs = _frameDurationMs();
+    _strokeTimedSamples.clear();
+    _ensurePredictionTuner();
+    _clearPrediction();
+    final sample = _samplePoint(
+      canonical: canonical,
+      event: event,
+      isPen: isPen,
+      isTouch: isTouch,
+    );
+    if (sample == null) return;
+    active.addPoint(sample);
+    _predictor.add(sample, event.timeStamp.inMicroseconds);
+    _strokeTimedSamples.add(
+      TimedInkSample(point: sample, micros: event.timeStamp.inMicroseconds),
+    );
+    _active = active;
+    ink.setActive(active);
+    _lastPredictionSampleAtMs = DateTime.now().millisecondsSinceEpoch;
+    _selfLive[_wireId(active.id)] = DateTime.now().millisecondsSinceEpoch;
+    InkTelemetry.instance.startStroke(
+      tool: tool.name,
+      width: active.width,
+      page: _pageIndex,
+      scale: transformer.scale,
+      devicePixelRatio: _devicePixelRatio,
+      frameBudgetMs: _frameBudgetMs,
+    );
+    _sendLive(active);
+    notifyListeners();
+  }
+
+  void _ensurePredictionTuner() {
+    if (_predictionTuner != null) return;
+    // Tuning is a multiplier on the current frame budget, so the profile is
+    // keyed by device class (platform + DPR), not by a window-dependent frame
+    // time. Resizing a desktop window must not orphan the learned profile.
+    final fingerprint =
+        '${defaultTargetPlatform.name}-'
+        '${_devicePixelRatio.toStringAsFixed(2)}';
+    final tuner = PredictionTuner(fingerprint: fingerprint);
+    _predictionTuner = tuner;
+    unawaited(
+      tuner.load().then((_) {
+        if (!_disposed) notifyListeners();
+      }),
+    );
+  }
+
+  /// Learned lead multiplier; stays in 0.75–1.25 and is applied to both the
+  /// horizon and the lead cap, on top of the user's prediction gain.
+  double get predictionTuningLead => _predictionTuner?.leadScale ?? 1.0;
+
+  int get predictionTuningUpdates => _predictionTuner?.acceptedUpdates ?? 0;
+
+  Future<void> resetPredictionTuning() async {
+    _ensurePredictionTuner();
+    await _predictionTuner!.reset();
+    _clearPrediction();
+    if (!_disposed) notifyListeners();
+  }
+
+  double get _tunedLeadScale => _predictionTuner?.leadScale ?? 1.0;
+
+  InkPoint? _samplePoint({
+    required Pt canonical,
+    required PointerEvent event,
+    required bool isPen,
+    required bool isTouch,
+  }) {
+    if (!canonical.x.isFinite || !canonical.y.isFinite) return null;
+    var pressure = 1.0;
+    if (isPen) {
+      final raw = event.pressure > 0 ? event.pressure : 0.35;
+      final previous = _pressureEma;
+      pressure = previous == null ? raw : previous * 0.7 + raw * 0.3;
+      _pressureEma = pressure;
+    } else if (isTouch) {
+      pressure = event.pressure > 0 ? event.pressure : 0.5;
+    }
+    final elapsed = DateTime.now().millisecondsSinceEpoch - _strokeStartedAt;
+    return InkPoint(
+      x: quantize(canonical.x),
+      y: quantize(canonical.y),
+      pressure: pressure.clamp(0.0, 1.0).toDouble(),
+      t: elapsed.clamp(0, 65535),
+    );
+  }
+
+  /// One display frame, clamped to the safe prediction window. A 60 Hz panel
+  /// gets at most 14 ms; a 120/144 Hz panel gets its actual frame interval.
+  double _frameDurationMs() {
+    try {
+      final views = SchedulerBinding.instance.platformDispatcher.views;
+      if (views.isNotEmpty) {
+        final rate = views.first.display.refreshRate;
+        if (rate.isFinite && rate > 1) {
+          return (1000.0 / rate).clamp(6.0, 14.0).toDouble();
+        }
+      }
+    } catch (_) {
+      // Headless tests and some embedders have no display metadata.
+    }
+    return 8.0;
+  }
+
+  void _updatePrediction(ActiveInk active, InkPoint sample, int micros) {
+    if (!_predictionEnabled) {
+      ink.setPrediction(null);
+      return;
+    }
+    _lastPredictionSampleAtMs = DateTime.now().millisecondsSinceEpoch;
+    _predictor.add(sample, micros);
+    final tail = _predictor.predict(
+      scale: transformer.scale,
+      horizonMs: _predictionHorizonMs * _tunedLeadScale,
+      maxLeadPx:
+          InkPredictor.defaultMaxLeadPx *
+          _predictionGain *
+          _predictionQuality *
+          _tunedLeadScale,
+    );
+    if (tail == null) {
+      ink.setPrediction(null);
+      return;
+    }
+    ink.setPrediction(
+      PredictedInk(
+        points: tail,
+        tool: active.tool,
+        color: active.color,
+        width: active.width,
+        debug: _predictionDebug,
+        confidence: _predictor.confidence,
+      ),
+    );
+  }
+
+  bool get needsPredictionFrames =>
+      _predictionEnabled && _active != null && !_disposed;
+
+  /// Called by the viewer's vsync ticker, at most once per display frame.
+  void onPredictionFrame() {
+    if (!needsPredictionFrames) return;
+    final active = _active;
+    if (active == null) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final ageMs = now - _lastPredictionSampleAtMs;
+    if (ageMs > 48) {
+      _predictor.clear();
+      ink.clearPrediction();
+      return;
+    }
+    if (_predictionQuality < 0.35) {
+      ink.clearPrediction();
+      return;
+    }
+    final tail = _predictor.predict(
+      scale: transformer.scale,
+      horizonMs: _predictionHorizonMs * _tunedLeadScale + ageMs.clamp(0, 28),
+      maxLeadPx:
+          InkPredictor.defaultMaxLeadPx *
+          _predictionGain *
+          _predictionQuality *
+          _tunedLeadScale,
+      learn: false,
+    );
+    if (tail == null) {
+      ink.setPrediction(null);
+      ink.touchActive();
+      return;
+    }
+    ink.setPrediction(
+      PredictedInk(
+        points: tail,
+        tool: active.tool,
+        color: active.color,
+        width: active.width,
+        debug: _predictionDebug,
+        confidence: _predictor.confidence,
+      ),
+    );
+    ink.touchActive();
+  }
+
+  void _onFrameTimings(List<FrameTiming> timings) {
+    if (_disposed || timings.isEmpty) return;
+    var total = 0.0;
+    for (final timing in timings) {
+      final build = timing.buildDuration.inMicroseconds / 1000.0;
+      final raster = timing.rasterDuration.inMicroseconds / 1000.0;
+      total += build + (raster > 0.05 ? raster : 0);
+    }
+    final average = total / timings.length;
+    _frameCostMs = _frameCostMs <= 0
+        ? average
+        : _frameCostMs * 0.8 + average * 0.2;
+    final ratio = _frameCostMs / math.max(1.0, _frameBudgetMs);
+    if (ratio >= 1.0) {
+      _predictionQuality = 0.25;
+    } else if (ratio > 0.8) {
+      final t = (ratio - 0.8) / 0.2;
+      _predictionQuality = (1.0 - 0.5 * t).clamp(0.5, 1.0);
+    } else {
+      _predictionQuality = 1.0;
+    }
+  }
+
+  void _clearPrediction() {
+    ink.clearPrediction();
+  }
+
+  void _sendLive(ActiveInk active) {
+    final sync = _sync;
+    if (sync == null || _liveSendScheduled) return;
+    _liveSendScheduled = true;
+    // Do not serialize/downsample live ink inside the pointer event. Paint the
+    // local stroke first; the remote preview is allowed to trail by one frame.
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      _liveSendScheduled = false;
+      if (_disposed) return;
+      final current = _active;
+      if (current == null) return;
+      sync.sendLiveStroke(
+        strokeIdHex: current.id,
+        page: _pageIndex,
+        tool: current.tool,
+        width: current.width,
+        color: current.color,
+        points: current.points,
+        isFinal: false,
+      );
+    });
+  }
+
+  void _commitActive() {
+    final active = _active;
+    final timed = List<TimedInkSample>.of(_strokeTimedSamples);
+    _strokeTimedSamples.clear();
+    final tuner = _predictionTuner;
+    if (tuner != null && timed.length >= 6) {
+      unawaited(
+        tuner.observe(
+          timed,
+          scale: transformer.scale,
+          frameBudgetMs: _frameBudgetMs,
+        ),
+      );
+    }
+    InkTelemetry.instance.endStroke();
+    _clearPrediction();
+    _predictor.clear();
+    _active = null;
+    ink.setActive(null);
+    if (active == null || active.points.isEmpty) return;
+    final stroke = Stroke(
+      id: active.id,
+      page: _pageIndex,
+      tool: active.tool,
+      color: active.color,
+      width: active.width,
+      points: active.points,
+      bbox: bboxOf(active.points, active.width),
+      created: DateTime.now().millisecondsSinceEpoch,
+      author: author,
+    );
+    final store = _store;
+    if (store == null) return;
+    try {
+      final update = store.insertStroke(
+        stroke: StrokeView(
+          id: stroke.id,
+          page: stroke.page,
+          tool: stroke.tool.code,
+          color: stroke.color,
+          width: stroke.width,
+          points: encodePoints(stroke.points),
+          bbox: Float32List.fromList(stroke.bbox),
+          created: stroke.created,
+          author: stroke.author,
+        ),
+      );
+      _sync?.sendLocalUpdate(update);
+      ink.addStroke(stroke);
+      _undoStack.add(UndoEntry(added: <String>[stroke.id]));
+      _sync?.sendLiveStroke(
+        strokeIdHex: active.id,
+        page: _pageIndex,
+        tool: active.tool,
+        width: active.width,
+        color: active.color,
+        points: active.points,
+        isFinal: true,
+      );
+      _schedulePersist();
+    } catch (error) {
+      _error = '保存笔迹失败：$error';
+    }
+    notifyListeners();
+  }
+
+  void _eraseAt(Pt screen) {
+    final store = _store;
+    if (store == null) return;
+    final point = transformer.screenToCanonical(screen.x, screen.y);
+    final radius = brushes.eraserRadius / transformer.scale;
+    final ids = <String>[];
+    for (final stroke in ink.strokes) {
+      if (point.x < stroke.bbox[0] - radius ||
+          point.x > stroke.bbox[2] + radius ||
+          point.y < stroke.bbox[1] - radius ||
+          point.y > stroke.bbox[3] + radius) {
+        continue;
+      }
+      final hitRadius = radius + stroke.width / 2;
+      for (final sample in stroke.points) {
+        final dx = sample.x - point.x;
+        final dy = sample.y - point.y;
+        if (dx * dx + dy * dy <= hitRadius * hitRadius) {
+          ids.add(stroke.id);
+          break;
+        }
+      }
+    }
+    for (final text in ink.texts) {
+      final height =
+          text.fontSize * 1.35 * math.max(1, text.text.split('\n').length);
+      if (point.x >= text.x - radius &&
+          point.x <= text.x + text.width + radius &&
+          point.y >= text.y - height - radius &&
+          point.y <= text.y + radius) {
+        ids.add(text.id);
+      }
+    }
+    if (ids.isEmpty) return;
+    try {
+      final update = store.deleteIds(ids: ids);
+      _sync?.sendLocalUpdate(update);
+      _undoStack.add(UndoEntry(deleted: ids));
+      ink.removeIds(ids.toSet());
+      _schedulePersist();
+    } catch (error) {
+      _error = '擦除失败：$error';
+    }
+    notifyListeners();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Remote / persistence / manifest
+  // ---------------------------------------------------------------------------
+
+  Future<void> _refreshSnapshot() async {
+    final store = _store;
+    if (store == null || _disposed) return;
+    final snapshot = store.snapshotPage(page: _pageIndex);
+    ink.replaceSnapshot(
+      snapshot.strokes.map(_strokeFromView).toList(growable: false),
+      snapshot.texts.map(_textFromView).toList(growable: false),
+    );
+  }
+
+  Stroke _strokeFromView(StrokeView view) => Stroke(
+    id: view.id,
+    page: view.page,
+    tool: toolFromCode(view.tool),
+    color: view.color,
+    width: view.width,
+    points: decodePoints(view.points),
+    bbox: view.bbox.toList(growable: false),
+    created: view.created.toInt(),
+    author: view.author,
+  );
+
+  TextAnnotation _textFromView(TextView view) => TextAnnotation(
+    id: view.id,
+    page: view.page,
+    x: view.x,
+    y: view.y,
+    width: view.width,
+    fontSize: view.fontSize,
+    color: view.color,
+    text: view.text,
+    created: view.created.toInt(),
+    author: view.author,
+  );
+
+  void _onRemoteLive(InkLivePayload live) {
+    if (live.page != _pageIndex) return;
+    final wireId = _hex(live.strokeId);
+    if (_selfLive.containsKey(wireId)) return;
+    if (live.cancelled || live.isFinal) {
+      _liveTimers.remove(wireId)?.cancel();
+      final timer = Timer(Duration(milliseconds: live.isFinal ? 250 : 0), () {
+        ink.removeRemoteLive(wireId);
+        _liveTimers.remove(wireId);
+      });
+      _liveTimers[wireId] = timer;
+      if (live.cancelled) {
+        ink.removeRemoteLive(wireId);
+        return;
+      }
+    }
+    ink.putRemoteLive(
+      Stroke(
+        id: wireId,
+        page: live.page,
+        tool: toolFromCode(live.tool),
+        color: live.color,
+        width: live.width,
+        points: live.points,
+        bbox: bboxOf(live.points, live.width),
+        created: DateTime.now().millisecondsSinceEpoch,
+        author: 'peer',
+      ),
+    );
+    if (!live.isFinal && !live.cancelled) {
+      _liveExpiryTimer?.cancel();
+      _liveExpiryTimer = Timer(const Duration(milliseconds: 2500), () {
+        ink.removeRemoteLive(wireId);
+      });
+    }
+  }
+
+  void _onDocEvent(DocEventPayload event) {
+    if (event.kind == DocEventKind.UPDATE_AVAILABLE) {
+      onUpdateAvailable?.call();
+      return;
+    }
+    if (event.kind == DocEventKind.GEOMETRY_CHANGED ||
+        event.kind == DocEventKind.EXTERNAL_MODIFIED ||
+        event.kind == DocEventKind.FILE_REACQUIRED) {
+      unawaited(_refreshManifest());
+    }
+  }
+
+  Future<void> _refreshManifest() async {
+    try {
+      final next = await api.manifest(docId);
+      if (_disposed) return;
+      _manifest = next;
+      _pageIndex = _pageIndex.clamp(1, math.max(1, next.pageCount));
+      transformer = CoordTransformer(_pageBoxFor(next, _pageIndex));
+      _tileSource?.clear();
+      await _refreshSnapshot();
+      fitPage();
+      notifyListeners();
+    } catch (error) {
+      _error = '刷新 PDF 失败：$error';
+      notifyListeners();
+    }
+  }
+
+  void _schedulePersist() {
+    final store = _store;
+    if (store == null) return;
+    _persistTimer?.cancel();
+    _persistTimer = Timer(const Duration(milliseconds: 400), () {
+      final bytes = store.fullState();
+      unawaited(localState.save(docId, bytes));
+    });
+  }
+
+  void clearError() {
+    _error = null;
+    notifyListeners();
+  }
+
+  void _cancelActive() {
+    InkTelemetry.instance.endStroke();
+    _strokeTimedSamples.clear();
+    final active = _active;
+    if (active != null) {
+      _sync?.sendLiveStroke(
+        strokeIdHex: active.id,
+        page: _pageIndex,
+        tool: active.tool,
+        width: active.width,
+        color: active.color,
+        points: active.points,
+        isFinal: true,
+        cancelled: true,
+      );
+    }
+    _active = null;
+    _erasing = false;
+    ink.setActive(null);
+  }
+
+  String _wireId(String uuid) => uuid.replaceAll('-', '').toLowerCase();
+
+  String _hex(Uint8List bytes) =>
+      bytes.map((byte) => byte.toRadixString(16).padLeft(2, '0')).join();
+
+  /// 1-based PDF page, clamped to the manifest. A control request is exact at
+  /// page granularity; it never uses a scroll offset or an approximate page.
+  static int _clampPage(DocManifest manifest, int page) {
+    final count = manifest.pageCount;
+    if (count < 1) return 1;
+    return page.clamp(1, count);
+  }
+
+  static PageBox _pageBoxFor(DocManifest manifest, int pageIndex) {
+    final pages = manifest.pages;
+    if (pages.isEmpty) {
+      return PageBox(
+        index: pageIndex,
+        crop: const <double>[0, 0, 1, 1],
+        rotation: Rotation.r0,
+      );
+    }
+    final page = pages.firstWhere(
+      (candidate) => candidate.index == pageIndex,
+      orElse: () => pages.first,
+    );
+    return PageBox(
+      index: page.index,
+      crop: page.cropbox,
+      rotation: Rotation.fromDegrees(page.rotation),
+    );
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    SchedulerBinding.instance.removeTimingsCallback(_onFrameTimings);
+    _predictor.clear();
+    _persistTimer?.cancel();
+    final store = _store;
+    if (store != null) {
+      unawaited(localState.save(docId, store.fullState()));
+    }
+    _liveExpiryTimer?.cancel();
+    for (final timer in _liveTimers.values) {
+      timer.cancel();
+    }
+    _tileSource?.revision.removeListener(_onTilesChanged);
+    unawaited(_sync?.dispose());
+    _tileSource?.dispose();
+    ink.dispose();
+    super.dispose();
+  }
+}

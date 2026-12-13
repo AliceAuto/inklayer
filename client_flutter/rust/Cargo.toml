@@ -1,0 +1,20 @@
+[package]
+name = "inklayer-ffi"
+version = "0.4.31"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+flutter_rust_bridge = "=2.13.0"
+inklayer-core = { path = "../../inkcore" }
+anyhow = "1"
+parking_lot = "0.12"
+yrs = "0.18"
+
+[workspace]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(frb_expand)'] }

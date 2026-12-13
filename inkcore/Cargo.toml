@@ -1,0 +1,10 @@
+[package]
+name = "inklayer-core"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+rust-version = "1.85"
+description = "Shared ink model and CRDT schema for InkLayer"
+
+[dependencies]
+yrs = "0.18"

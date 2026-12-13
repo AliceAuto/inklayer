@@ -1,0 +1,99 @@
+name: Bug report
+description: 报告可复现的缺陷
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈。请先查看 [troubleshooting](https://github.com/AliceAuto/inklayer/blob/main/docs/troubleshooting.md)。
+        **不要粘贴 token、真实 PDF 内容、完整个人路径或未脱敏日志。**
+        安全问题请按 [SECURITY.md](https://github.com/AliceAuto/inklayer/blob/main/SECURITY.md) 私下报告。
+
+  - type: input
+    id: version
+    attributes:
+      label: InkLayer 版本
+      description: 设置/关于页或安装包文件名，例如 0.4.31
+      placeholder: 0.4.31
+    validations:
+      required: true
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: 客户端平台
+      options:
+        - Windows
+        - Android
+        - iOS
+        - Web / Tauri
+        - 仅服务端
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: 设备与系统
+      description: 设备型号、系统版本、手写笔型号（如适用）
+      placeholder: Galaxy Tab S9 / Android 14 / S Pen
+    validations:
+      required: false
+
+  - type: input
+    id: server
+    attributes:
+      label: 服务端版本
+      description: "`/api/v1/health` 中的 version；纯客户端问题可填“不适用”"
+      placeholder: "0.1.0 / render_available=false"
+    validations:
+      required: false
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 从打开文档到出现问题的完整操作
+      placeholder: |
+        1. 打开 ...
+        2. 选择 ...
+        3. 看到 ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望行为
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际行为
+      description: 可附截图/录屏链接；请确认不含隐私内容
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 脱敏日志
+      description: 服务端日志或客户端错误；删除 token、路径与文档内容
+      render: shell
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 我已搜索现有 issue
+          required: true
+        - label: 我使用的是最新 Release
+          required: false
+        - label: 日志与附件已脱敏
+          required: true

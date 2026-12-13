@@ -1,0 +1,31 @@
+# InkLayer 文档
+
+本目录面向使用者、部署者和贡献者。架构契约（Wire Protocol、坐标、CRDT schema、
+并发与故障恢复）仍在仓库根目录的 [ARCHITECTURE.md](../ARCHITECTURE.md)。
+
+## 使用
+
+| 文档 | 适合谁 | 内容 |
+| --- | --- | --- |
+| [getting-started.md](getting-started.md) | 第一次使用 | Docker 启动、放置 PDF、连接客户端、第一条笔迹 |
+| [configuration.md](configuration.md) | 运维 / 部署 | 全部服务端环境变量、客户端构建参数 |
+| [self-hosting.md](self-hosting.md) | 自托管用户 | TLS 反代、备份、升级、更新通道、运行边界 |
+| [security-model.md](security-model.md) | 所有部署者 | 威胁模型、认证边界、加固清单 |
+| [troubleshooting.md](troubleshooting.md) | 遇到问题的人 | 连接、渲染、文本、构建与同步故障 |
+
+## 开发
+
+| 文档 | 内容 |
+| --- | --- |
+| [client-builds.md](client-builds.md) | Windows / Android / iOS 构建、签名、FFI 重生成、发版 |
+| [../CONTRIBUTING.md](../CONTRIBUTING.md) | 开发环境、提交规范、PR 要求 |
+| [../ARCHITECTURE.md](../ARCHITECTURE.md) | 系统拓扑、协议、并发模型、恢复矩阵 |
+| [adr/](adr/) | 架构决策记录 |
+| [../contracts/protocol.json](../contracts/protocol.json) | 机器可读协议契约 |
+
+## 约定
+
+- 文档中的命令以仓库根目录为工作目录，除非另有说明。
+- `INKLAYER_TOKEN` 等敏感值只放在本机 `.env` 或环境变量中，不写进仓库。
+- 版本号以 `client_flutter/pubspec.yaml` 为准；`npm run check:version` 会检查
+  README、客户端内版本和发布清单是否一致。

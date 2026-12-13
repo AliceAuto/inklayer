@@ -1,0 +1,217 @@
+//! Process-wide application state and bootstrap.
+
+use crate::config::Config;
+use crate::control::ControlHub;
+use crate::doc_index;
+use crate::render_pool::RenderPool;
+use crate::store::db;
+use crate::sync_hub::SyncHub;
+use crate::watcher_guard::{self, WatcherGuard};
+use anyhow::Context;
+use sqlx::SqlitePool;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+pub struct AppState {
+    pub config: Arc<Config>,
+    pub pool: SqlitePool,
+    pub hub: Arc<SyncHub>,
+    pub control: ControlHub,
+    pub render: Arc<RenderPool>,
+    pub guard: Arc<WatcherGuard>,
+    pub started_at: Instant,
+    pub watcher: Mutex<Option<notify::RecommendedWatcher>>,
+    pub tile_cache: moka::sync::Cache<String, Arc<Vec<u8>>>,
+}
+
+impl AppState {
+    pub async fn bootstrap(config: Config) -> anyhow::Result<Arc<Self>> {
+        let config = Arc::new(config);
+        let pool = db::init(&config.data_dir).await?;
+        let recovered = db::recover_inflight_bakes(&pool).await?;
+        if recovered > 0 {
+            tracing::warn!(recovered, "recovered interrupted bake transactions");
+        }
+
+        let guard = watcher_guard::shared();
+        let hub = SyncHub::new(pool.clone(), guard.clone(), config.max_active_docs);
+        let render = Arc::new(RenderPool::new(
+            config.render_threads,
+            config.pdfium_path.as_deref(),
+            config.render_cache_mb * 1024 * 1024,
+        ));
+
+        let tile_cache = moka::sync::Cache::builder()
+            .weigher(|_key: &String, value: &Arc<Vec<u8>>| {
+                value.len().min(u32::MAX as usize) as u32
+            })
+            .max_capacity(512 * 1024 * 1024)
+            .build();
+
+        let state = Arc::new(Self {
+            config: config.clone(),
+            pool: pool.clone(),
+            hub: hub.clone(),
+            control: ControlHub::new(),
+            render,
+            guard,
+            started_at: Instant::now(),
+            watcher: Mutex::new(None),
+            tile_cache,
+        });
+
+        // Initial index scan (blocking walk + parse is acceptable at boot).
+        let report = doc_index::scan_roots(&pool, &config.watch_roots, config.max_file_bytes).await;
+        tracing::info!(
+            added = report.added,
+            updated = report.updated,
+            skipped = report.skipped,
+            errors = report.errors.len(),
+            "initial document scan complete"
+        );
+        for error in &report.errors {
+            tracing::warn!(%error, "scan error");
+        }
+
+        // Filesystem watcher -> async event loop. A single save produces a
+        // burst of create/modify/rename events; coalesce per path so one edit
+        // bumps the epoch and bakes once, not once per event.
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let watcher = watcher_guard::start_notify(&config.watch_roots, tx)?;
+        *state.watcher.lock().expect("watcher mutex") = Some(watcher);
+
+        let event_state = state.clone();
+        tokio::spawn(async move {
+            use std::collections::HashMap;
+            use tokio::time::{Duration, Instant};
+
+            let mut pending: HashMap<std::path::PathBuf, Instant> = HashMap::new();
+            let mut ticker = tokio::time::interval(Duration::from_millis(250));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tokio::select! {
+                    received = rx.recv() => {
+                        match received {
+                            Some(path) => {
+                                pending.insert(path, Instant::now());
+                            }
+                            None => break,
+                        }
+                    }
+                    _ = ticker.tick() => {
+                        let now = Instant::now();
+                        let ready: Vec<_> = pending
+                            .iter()
+                            .filter(|(_, seen)| now.duration_since(**seen) >= Duration::from_millis(300))
+                            .map(|(path, _)| path.clone())
+                            .collect();
+                        for path in ready {
+                            pending.remove(&path);
+                            event_state.hub.handle_external_path(path).await;
+                        }
+                    }
+                }
+            }
+        });
+
+        // 30 s polling safety net (notify can drop events on network shares).
+        let poll_state = state.clone();
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(std::time::Duration::from_secs(30));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                ticker.tick().await;
+                poll_state.hub.poll_once().await;
+            }
+        });
+
+        // Release channel: announce a changed `latest.json` to every open
+        // document session, so clients can show the update without polling.
+        if config.releases_dir.is_some() {
+            let release_state = state.clone();
+            tokio::spawn(async move {
+                let mut last_desktop = String::new();
+                let mut last_flutter = String::new();
+                let mut ticker = tokio::time::interval(std::time::Duration::from_secs(15));
+                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                loop {
+                    ticker.tick().await;
+                    if let Some(version) =
+                        crate::api::releases::latest_version_for(&release_state.config, "desktop")
+                            .await
+                    {
+                        if version != last_desktop {
+                            release_state.hub.broadcast_update(&version).await;
+                            last_desktop = version;
+                        }
+                    }
+                    if let Some(version) =
+                        crate::api::releases::latest_version_for(&release_state.config, "flutter")
+                            .await
+                    {
+                        if version != last_flutter {
+                            release_state.hub.broadcast_update(&version).await;
+                            last_flutter = version;
+                        }
+                    }
+                }
+            });
+        }
+
+        Ok(state)
+    }
+
+    pub fn auth_token(&self) -> &str {
+        &self.config.token
+    }
+
+    pub fn doc_path_hint(&self, doc_id: &str) -> Option<std::path::PathBuf> {
+        self.hub
+            .docs()
+            .get(doc_id)
+            .map(|entry| entry.value().path.clone())
+    }
+
+    pub fn render_or_unavailable(&self) -> Result<Arc<RenderPool>, crate::error::ApiError> {
+        if self.render.is_available() {
+            Ok(self.render.clone())
+        } else {
+            Err(crate::error::ApiError::RenderUnavailable(
+                "pdfium library is not available on this host".to_string(),
+            ))
+        }
+    }
+
+    pub async fn ensure_doc_path(
+        &self,
+        doc_id: &str,
+    ) -> Result<std::path::PathBuf, crate::error::ApiError> {
+        let row = doc_index::get_doc(&self.pool, doc_id)
+            .await?
+            .ok_or_else(|| crate::error::ApiError::NotFound(format!("doc {doc_id} not indexed")))?;
+        Ok(std::path::PathBuf::from(row.path))
+    }
+}
+
+/// Constant-time token comparison.
+pub fn token_eq(expected: &str, provided: &str) -> bool {
+    let a = expected.as_bytes();
+    let b = provided.as_bytes();
+    let mut diff = a.len() ^ b.len();
+    let max = a.len().max(b.len());
+    for index in 0..max {
+        let left = a.get(index).copied().unwrap_or(0);
+        let right = b.get(index).copied().unwrap_or(0);
+        diff |= (left ^ right) as usize;
+    }
+    diff == 0
+}
+
+pub async fn warm_start_doc(state: &Arc<AppState>, doc_id: &str) -> anyhow::Result<()> {
+    state
+        .hub
+        .open_doc(doc_id)
+        .await
+        .with_context(|| format!("warming doc {doc_id}"))?;
+    Ok(())
+}

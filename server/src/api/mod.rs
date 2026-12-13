@@ -1,0 +1,112 @@
+pub mod crop;
+pub mod docs;
+pub mod health;
+pub mod releases;
+pub mod tiles;
+
+use crate::error::ApiError;
+use crate::state::{token_eq, AppState};
+use axum::extract::{Request, State};
+use axum::http::{header, HeaderValue};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::Router;
+use std::sync::Arc;
+use tower_http::cors::{AllowOrigin, Any, CorsLayer};
+use tower_http::trace::TraceLayer;
+
+pub fn router(state: Arc<AppState>) -> Router {
+    let router = Router::new()
+        .route("/api/v1/health", get(health::health))
+        .route("/api/v1/docs", get(docs::list))
+        .route("/api/v1/docs/scan", axum::routing::post(docs::scan))
+        .route("/api/v1/docs/by-path", get(docs::by_path))
+        .route("/api/v1/docs/{doc_id}", get(docs::get))
+        .route("/api/v1/docs/{doc_id}/manifest", get(docs::manifest))
+        .route("/api/v1/docs/{doc_id}/strokes", get(docs::strokes))
+        .route("/api/v1/docs/{doc_id}/path", get(docs::path))
+        .route(
+            "/api/v1/docs/{doc_id}/flush",
+            axum::routing::post(docs::flush),
+        )
+        .route(
+            "/api/v1/docs/{doc_id}/reindex",
+            axum::routing::post(docs::reindex),
+        )
+        .route("/api/v1/docs/{doc_id}/pages/{page}/tile", get(tiles::tile))
+        .route("/api/v1/docs/{doc_id}/crop", get(crop::crop))
+        .route("/api/v1/docs/{doc_id}/ws", get(crate::ws::handler))
+        .route("/api/v1/control/open", post(crate::control::open))
+        .route("/api/v1/control/ws", get(crate::control::ws))
+        .route("/api/v1/control/clients", get(crate::control::clients))
+        .route("/api/v1/releases/latest", get(releases::latest))
+        .route(
+            "/api/v1/releases/{channel}/latest",
+            get(releases::latest_channel),
+        )
+        .route("/api/v1/releases/download/{name}", get(releases::download))
+        .route(
+            "/api/v1/releases/{channel}/download/{name}",
+            get(releases::download_channel),
+        )
+        .with_state(state.clone());
+
+    let origins: Vec<HeaderValue> = state
+        .config
+        .allowed_origins
+        .iter()
+        .filter_map(|origin| HeaderValue::from_str(origin).ok())
+        .collect();
+    let cors = CorsLayer::new()
+        .allow_origin(AllowOrigin::list(origins))
+        .allow_methods(Any)
+        .allow_headers(Any);
+
+    // Order matters: auth is inner, CORS is outer so 401 responses also carry
+    // CORS headers (otherwise the browser reports "Failed to fetch" instead of
+    // the real authentication error).
+    router
+        .layer(middleware::from_fn_with_state(state.clone(), require_token))
+        .layer(cors)
+        .layer(TraceLayer::new_for_http())
+}
+
+async fn require_token(
+    State(state): State<Arc<AppState>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if request.uri().path() == "/api/v1/health" || request.method() == axum::http::Method::OPTIONS {
+        return next.run(request).await;
+    }
+    let provided = extract_token(request.headers(), request.uri().query());
+    match provided {
+        Some(token) if token_eq(state.auth_token(), &token) => next.run(request).await,
+        _ => ApiError::Unauthorized.into_response(),
+    }
+}
+
+fn extract_token(headers: &header::HeaderMap, query: Option<&str>) -> Option<String> {
+    if let Some(value) = headers.get(header::AUTHORIZATION) {
+        if let Ok(text) = value.to_str() {
+            if let Some(token) = text.strip_prefix("Bearer ") {
+                return Some(token.trim().to_string());
+            }
+        }
+    }
+    let query = query?;
+    for pair in query.split('&') {
+        let mut parts = pair.splitn(2, '=');
+        let key = parts.next()?;
+        if key == "token" {
+            let value = parts.next().unwrap_or_default();
+            return Some(
+                percent_encoding::percent_decode_str(value)
+                    .decode_utf8_lossy()
+                    .to_string(),
+            );
+        }
+    }
+    None
+}

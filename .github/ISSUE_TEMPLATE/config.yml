@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 文档 / Documentation
+    url: https://github.com/AliceAuto/inklayer/tree/main/docs
+    about: 安装、配置、自托管、构建与故障排查
+  - name: 安全问题 / Security
+    url: https://github.com/AliceAuto/inklayer/security/policy
+    about: 请私下报告漏洞，不要开公开 issue
+  - name: 讨论 / Discussions
+    url: https://github.com/AliceAuto/inklayer/discussions
+    about: 使用问题、设计讨论与想法
