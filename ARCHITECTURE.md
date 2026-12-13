@@ -1011,7 +1011,7 @@ URL 带 `?e=<当前 epoch>` 时返回 `Cache-Control: public, max-age=31536000, 
 - Flutter `AppShell` 把请求转成 `ViewerPage.initialPage` / `openRequestId`；同一文档的新请求调用 `ViewerController.goToPage(N)`，不重载 PDF。`page` 始终是 1-based PDF 页号，不做滚动偏移近似。
 - 控制消息不进入 CRDT、live-stroke、PDF 烘焙或撤销栈；它只改变当前视图的页。
 - 冷启动边界：该通道只覆盖仍在运行或后台保持 WS 的进程；Android 被系统杀死后需要 FCM/前台服务，不能靠局域网 WS 拉活。
-- 原生深链：Windows 安装包注册 `HKCU\Software\Classes\inklayer`，冷启动走 argv，热启动用 `Local\InkLayerFlutterSingleInstance` 互斥体 + `WM_COPYDATA` 转发到首实例并用 `ShowWindow/SetForegroundWindow` 置前；Android 用 `VIEW/BROWSABLE` intent-filter + `singleTop.onNewIntent`，通过 `app.inklayer.flutter/deeplink` MethodChannel 送入 `AppShell`。
+- 原生深链：Windows 安装包注册 `HKCU\Software\Classesesselpdf` 与兼容的 `inklayer`，冷启动走 argv，热启动用 `Local\InkLayerFlutterSingleInstance` 互斥体 + `WM_COPYDATA` 转发到首实例并用 `ShowWindow/SetForegroundWindow` 置前；Android 用 `VIEW/BROWSABLE` intent-filter + `singleTop.onNewIntent`，通过 `app.inklayer.flutter/deeplink` MethodChannel 送入 `AppShell`。
 
 ---
 
