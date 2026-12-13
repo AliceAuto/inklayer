@@ -80,6 +80,10 @@ INKLAYER_VAULT=/home/me/vault/attachments
 docker compose up -d
 ```
 
+> `vault/` 只是默认路径。PDF 也可以在 NAS/共享目录里，只要服务端挂载后能读取；
+> 它不必位于服务端进程所在机器的本地磁盘。若 PDF 只在客户端本机、服务端完全看不到，
+> 当前 `by-path` 无法索引，详见 [self-hosting.md](self-hosting.md#控制面与资源面是两件事)。
+
 服务端会在日志中报告索引结果：
 
 ```bash

@@ -31,7 +31,16 @@
   - **PC**：向 `pc` 目标发送。
 - 通过 `POST /api/v1/control/open` 精确到当前 PDF 页码。
 
-## 注意
+## 控制面与资源面
+
+插件只负责两件事：让 Obsidian 重新读取本地 PDF，以及向服务端发送“打开这个文档的第 N 页”
+控制请求。它**不传输 PDF**。
+
+- 服务端可以和 Obsidian 不在同一台机器；
+- 但服务端必须能读取该 PDF 的路径（本机、NAS 或共享挂载均可），否则
+  `GET /api/v1/docs/by-path` 无法解析 `doc_id`；
+- 如果 PDF 只在 Obsidian 所在机器、服务端无法访问，需要先让两边共享同一目录。
+
 
 - 插件只访问你配置的 Vessel PDF 服务端；token 保存在 Obsidian 插件数据中。
 - 服务端离线时插件会退避重试，不影响 PDF 阅读。
