@@ -27,6 +27,9 @@ import '../sync/sync_controller.dart';
 
 enum ViewerTool { pen, highlighter, marker, eraser }
 
+/// Whether the server has acknowledged the latest local edits with a bake.
+enum InkSaveState { saved, saving, error }
+
 const double _palmWindowMs = 500;
 const double _palmContactPx = 60;
 const int _maxActivePoints = 8192;
@@ -181,6 +184,7 @@ class ViewerController extends ChangeNotifier {
   InkStore? _store;
   String? _editSessionId;
   Timer? _sessionHeartbeat;
+  InkSaveState _saveState = InkSaveState.saved;
 
   SyncStatus _status = SyncStatus.offline;
   String? _error;
@@ -359,6 +363,9 @@ class ViewerController extends ChangeNotifier {
   double get zoom => _zoom;
 
   bool get canUndo => _undoStack.isNotEmpty;
+
+  /// Server-side bake acknowledgement for the status pill.
+  InkSaveState get saveState => _saveState;
 
   TilePageInfo get tilePage {
     final page = _currentPage;
@@ -1344,6 +1351,7 @@ class ViewerController extends ChangeNotifier {
       );
       _schedulePersist();
     } catch (error) {
+      _saveState = InkSaveState.error;
       _error = '保存笔迹失败：$error';
     }
     notifyListeners();
@@ -1476,6 +1484,11 @@ class ViewerController extends ChangeNotifier {
       onUpdateAvailable?.call();
       return;
     }
+    if (event.kind == DocEventKind.BAKE_COMPLETED) {
+      _saveState = InkSaveState.saved;
+      notifyListeners();
+      return;
+    }
     if (event.kind == DocEventKind.GEOMETRY_CHANGED ||
         event.kind == DocEventKind.EXTERNAL_MODIFIED ||
         event.kind == DocEventKind.FILE_REACQUIRED) {
@@ -1513,7 +1526,14 @@ class ViewerController extends ChangeNotifier {
         listEquals(a.crop, b.crop);
   }
 
+  void _markSaving() {
+    if (_saveState == InkSaveState.saving) return;
+    _saveState = InkSaveState.saving;
+    notifyListeners();
+  }
+
   void _schedulePersist() {
+    _markSaving();
     final store = _store;
     if (store == null) return;
     _persistTimer?.cancel();

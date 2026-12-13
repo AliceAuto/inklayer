@@ -14,6 +14,7 @@
 | [self-hosting.md](self-hosting.md) | 自托管用户 | TLS 反代、备份、升级、更新通道、运行边界 |
 | [security-model.md](security-model.md) | 所有部署者 | 威胁模型、认证边界、加固清单 |
 | [troubleshooting.md](troubleshooting.md) | 遇到问题的人 | 连接、渲染、文本、构建与同步故障 |
+| [handwriting-acceptance.md](handwriting-acceptance.md) | 真机验收 | 手写质量、掌压、保存与性能清单 |
 
 ## 开发
 

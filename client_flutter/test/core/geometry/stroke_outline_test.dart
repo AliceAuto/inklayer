@@ -95,6 +95,25 @@ void main() {
       );
     });
 
+    test('keeps a long straight stroke finite and width-bounded', () {
+      final points = <InkPoint>[
+        for (var index = 0; index < 5000; index += 1)
+          point(index * 0.8, 40, 0.85),
+      ];
+      final outline = strokeOutline(points, 2.4);
+      expect(outline.length, greaterThan(100));
+      expect(
+        outline.every((vertex) => vertex.x.isFinite && vertex.y.isFinite),
+        isTrue,
+      );
+      final ys = outline.map((vertex) => vertex.y);
+      expect(ys.reduce(math.min), closeTo(40 - 1.2, 0.5));
+      expect(ys.reduce(math.max), closeTo(40 + 1.2, 0.5));
+      final xs = outline.map((vertex) => vertex.x);
+      expect(xs.reduce(math.min), greaterThanOrEqualTo(-1.2));
+      expect(xs.reduce(math.max), lessThanOrEqualTo(4999 * 0.8 + 1.2));
+    });
+
     test('returns no outline for an empty or non-finite stroke', () {
       expect(strokeOutline(<InkPoint>[], 3), isEmpty);
       expect(strokeOutline(<InkPoint>[point(double.nan, 0)], 3), isEmpty);

@@ -3,6 +3,7 @@ library;
 
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -556,12 +557,37 @@ class _DocumentBar extends StatelessWidget {
                 icon: const Icon(Icons.fit_screen_rounded, size: 16),
                 label: const Text('适应'),
               ),
+              IconButton(
+                tooltip: '页面缩略图',
+                visualDensity: VisualDensity.compact,
+                onPressed: manifest == null
+                    ? null
+                    : () => _showPageOverview(context, controller!, manifest!),
+                icon: const Icon(Icons.grid_view_rounded, size: 18),
+              ),
             ],
-            const SizedBox(width: 10),
+            const SizedBox(width: 8),
+            _SavePill(
+              state: controller!.saveState,
+              offline: controller!.status == SyncStatus.offline,
+            ),
+            const SizedBox(width: 6),
             _SyncPill(status: controller!.status),
           ],
         ],
       ),
+    );
+  }
+
+  static Future<void> _showPageOverview(
+    BuildContext context,
+    ViewerController controller,
+    DocManifest manifest,
+  ) {
+    return showDialog<void>(
+      context: context,
+      builder: (context) =>
+          _PageOverviewDialog(controller: controller, manifest: manifest),
     );
   }
 
@@ -572,6 +598,125 @@ class _DocumentBar extends StatelessWidget {
         .where((part) => part.isNotEmpty)
         .toList(growable: false);
     return parts.isEmpty ? path : parts.last;
+  }
+}
+
+class _PageOverviewDialog extends StatelessWidget {
+  const _PageOverviewDialog({required this.controller, required this.manifest});
+
+  final ViewerController controller;
+  final DocManifest manifest;
+
+  String _thumbnailUrl(ManifestPage page) {
+    final crop = page.cropbox;
+    final rect = <double>[
+      crop[0],
+      crop[1],
+      crop[2] - crop[0],
+      crop[3] - crop[1],
+    ].map((value) => value.toStringAsFixed(2)).join(',');
+    final base = controller.serverUrl.replaceAll(RegExp(r'/+$'), '');
+    final token = kIsWeb
+        ? '&token=${Uri.encodeQueryComponent(controller.token)}'
+        : '';
+    return '$base/api/v1/docs/${controller.docId}/crop'
+        '?page=${page.index}&rect=$rect&scale=0.22&format=png&ink=0&bg=white$token';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final width = MediaQuery.sizeOf(context).width;
+    return AlertDialog(
+      title: const Text('页面'),
+      contentPadding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+      content: SizedBox(
+        width: width.clamp(280.0, 760.0) - 64,
+        height: 540,
+        child: GridView.builder(
+          gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+            maxCrossAxisExtent: 150,
+            mainAxisExtent: 190,
+            crossAxisSpacing: 12,
+            mainAxisSpacing: 12,
+          ),
+          itemCount: manifest.pages.length,
+          itemBuilder: (context, index) {
+            final page = manifest.pages[index];
+            final selected = page.index == controller.pageIndex;
+            return InkWell(
+              borderRadius: BorderRadius.circular(8),
+              onTap: () {
+                Navigator.of(context).pop();
+                controller.goToPage(page.index);
+              },
+              child: Column(
+                children: [
+                  Expanded(
+                    child: Container(
+                      width: double.infinity,
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(
+                          color: selected
+                              ? scheme.primary
+                              : scheme.outlineVariant,
+                          width: selected ? 2 : 1,
+                        ),
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: Image.network(
+                        _thumbnailUrl(page),
+                        headers: kIsWeb
+                            ? null
+                            : <String, String>{
+                                'Authorization': 'Bearer ${controller.token}',
+                              },
+                        fit: BoxFit.contain,
+                        filterQuality: FilterQuality.medium,
+                        errorBuilder: (context, error, stack) => Icon(
+                          Icons.picture_as_pdf_outlined,
+                          color: scheme.outline,
+                        ),
+                        loadingBuilder: (context, child, progress) =>
+                            progress == null
+                            ? child
+                            : const Center(
+                                child: SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                ),
+                              ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 5),
+                  Text(
+                    '${page.index}',
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      color: selected
+                          ? scheme.primary
+                          : scheme.onSurfaceVariant,
+                      fontWeight: selected ? FontWeight.w700 : FontWeight.w400,
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('关闭'),
+        ),
+      ],
+    );
   }
 }
 
@@ -612,6 +757,53 @@ class _SyncPill extends StatelessWidget {
                 ?.copyWith(color: scheme.onSurfaceVariant),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _SavePill extends StatelessWidget {
+  const _SavePill({required this.state, required this.offline});
+
+  final InkSaveState state;
+  final bool offline;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final (label, icon, color) = switch (state) {
+      InkSaveState.saved => ('已保存', Icons.cloud_done_outlined, scheme.tertiary),
+      InkSaveState.saving => (
+        offline ? '待同步' : '保存中',
+        Icons.cloud_upload_outlined,
+        scheme.primary,
+      ),
+      InkSaveState.error => ('保存失败', Icons.cloud_off_outlined, scheme.error),
+    };
+    return Tooltip(
+      message: state == InkSaveState.saved ? '笔迹已烘焙到 PDF' : '笔迹正在同步/等待服务端烘焙',
+      child: Container(
+        height: 24,
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        decoration: BoxDecoration(
+          color: scheme.surfaceContainerHigh,
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(
+            color: scheme.outlineVariant.withValues(alpha: 0.8),
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 13, color: color),
+            const SizedBox(width: 4),
+            Text(
+              label,
+              style: Theme.of(context).textTheme.labelSmall
+                  ?.copyWith(color: scheme.onSurfaceVariant),
+            ),
+          ],
+        ),
       ),
     );
   }

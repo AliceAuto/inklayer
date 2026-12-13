@@ -15,6 +15,17 @@
 - 系统菜单 / 拖放打开
 - 更多真实手写笔设备的延迟与掌压验收
 
+## [0.4.36] - 2026-12-13
+
+### Added
+
+- 文档栏新增“已保存 / 保存中 / 待同步 / 保存失败”状态，直接反映服务端
+  `BAKE_COMPLETED`，不再需要猜最后一笔是否落盘。
+- 页面缩略图概览：按需加载服务端 `/crop` 低分辨率页面，点击跳页，当前页高亮。
+- 手写验收清单 `docs/handwriting-acceptance.md`，覆盖真机、笔迹质量、掌压、
+  保存和性能。
+- 长直线笔迹回归测试（5000 点）与 121 个 Flutter 测试。
+
 ## [0.4.35] - 2026-12-13
 
 ### Added
@@ -136,7 +147,8 @@
 - 机器可读协议契约与架构决策记录。
 - 坐标变换、笔迹几何、同步与烘焙测试基线。
 
-[Unreleased]: https://github.com/AliceAuto/vessel-pdf/compare/v0.4.35...HEAD
+[Unreleased]: https://github.com/AliceAuto/vessel-pdf/compare/v0.4.36...HEAD
+[0.4.36]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.36
 [0.4.35]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.35
 [0.4.34]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.34
 [0.4.33]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.33
