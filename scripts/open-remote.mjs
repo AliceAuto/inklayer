@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Send an exact-page open request to one InkLayer client.
+ * Send an exact-page open request to one Vessel PDF client.
  *
  * Obsidian can call this from the Shell commands / Templater plugin:
  *

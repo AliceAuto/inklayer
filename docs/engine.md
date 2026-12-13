@@ -45,6 +45,9 @@ Vessel PDF 的核心是一个 **local-first 的 PDF 手写与批注引擎**，�
 | `client_flutter/` | 原生 Flutter + Rust 参考客户端（Windows/Android） |
 | `client/` | Tauri/Web 回退与协议对照实现 |
 | `obsidian-plugin/` | Obsidian 集成示例：刷新本地 PDF + 控制面唤起 |
+
+Obsidian 插件只是控制面的一个适配器；没有它也可以直接用 HTTP/WS 协议，或使用
+`scripts/open-remote.mjs` 这样的裸协议示例。
 | `server/` | 引擎服务端 |
 | `inkcore/` | 共享笔迹模型与 CRDT schema |
 

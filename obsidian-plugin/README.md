@@ -32,6 +32,26 @@
   - **PC**：向 `pc` 目标发送。
 - 通过 `POST /api/v1/control/open` 精确到当前 PDF 页码。
 
+## 它只是控制面的一个适配器
+
+没有这个插件也能工作。插件只是把 Obsidian 的“当前 PDF 路径 + 当前页码”翻译成服务端请求。
+裸协议可以直接做同样的事：
+
+```bash
+# 按路径解析 doc_id，再请求目标设备打开第 3 页
+INKLAYER_TOKEN=<token> node scripts/open-remote.mjs   --link "notes/paper.pdf#page=3" --target android
+```
+
+或者直接调用：
+
+```http
+GET /api/v1/docs/by-path?path=<服务端可读的绝对路径>
+POST /api/v1/control/open   { "doc_id": "...", "page": 3, "target": "android" }
+```
+
+插件额外提供的只有：Obsidian PDF 视图按钮、当前页码读取、以及 `ink_rev` 变化后的
+PDF 视图刷新。它不参与 CRDT 同步，也不写入 PDF。
+
 ## 控制面与资源面
 
 插件只负责两件事：让 Obsidian 重新读取本地 PDF，以及向服务端发送“打开这个文档的第 N 页”
