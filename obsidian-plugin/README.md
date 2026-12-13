@@ -1,6 +1,7 @@
-# Vessel PDF PDF Sync（Obsidian 插件）
+# Vessel PDF Sync（Obsidian 集成示例）
 
-让 Obsidian 内置 PDF 视图在 Vessel PDF 增量烘焙后自动刷新，并把当前 PDF 的当前页码
+这是一个**参考集成示例**，不是引擎运行的必要组件，也不是唯一支持的阅读器形态。
+它让 Obsidian 内置 PDF 视图在 Vessel PDF 增量烘焙后自动刷新，并把当前 PDF 的当前页码
 发送到在线的 PC / 移动端继续编辑。
 
 > 状态：实验性。逻辑已实现，但尚未在所有 Obsidian 版本与平台上完成完整验收。

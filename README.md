@@ -1,7 +1,8 @@
 # Vessel PDF
 
-**Local-first、可自部署、跨端压感 PDF 手写与双链平台。**
-PDF 始终留在你的磁盘上；手写笔迹由服务端以增量保存的方式烘焙成原生 PDF 注释，
+**Local-first、可自部署的 PDF 手写与批注引擎。**
+仓库同时提供 Flutter 原生参考客户端、Tauri/Web 回退实现和一个 Obsidian 集成示例。
+PDF 始终留在你的存储上；手写笔迹由引擎以增量保存的方式烘焙成原生 PDF 注释，
 Obsidian（PDF.js）、Acrobat、Preview 无需插件即可查看带笔锋的批注。
 
 [![verify](https://github.com/AliceAuto/vessel-pdf/actions/workflows/verify.yml/badge.svg?branch=main)](https://github.com/AliceAuto/vessel-pdf/actions/workflows/verify.yml)
@@ -22,7 +23,7 @@ Obsidian（PDF.js）、Acrobat、Preview 无需插件即可查看带笔锋的批
 
 ## 为什么做这个项目
 
-- **不把 PDF 交给云**：文件留在 Obsidian 附件目录或任意本地目录，服务端只做索引与增量写入。
+- **不把 PDF 交给云**：文件留在 Obsidian 附件目录、NAS 或任意可访问目录，引擎只做索引与增量写入。
 - **不是“截图式批注”**：每一笔是原生 `/Polygon` 注释 + `/AP` 外观流，支持按 ID 擦除、可打印、可检索。
 - **不是单机玩具**：yrs/yjs CRDT 实时同步，断网可写，重连自动收敛；桌面与平板可同时写。
 - **没有账号体系**：一个自托管服务端 + Bearer Token，局域网或反代即可用。
@@ -63,7 +64,7 @@ flowchart LR
   subgraph Clients["客户端"]
     FL[Flutter Windows / Android<br/>Rust FFI]
     TAURI[Tauri 桌面 / Web<br/>回退版]
-    OBS[Obsidian 插件]
+    OBS[Obsidian 插件<br/>示例集成]
   end
 
   PDF --> IDX --> SYNC
@@ -76,6 +77,9 @@ flowchart LR
 ```
 
 设计约束与完整协议见 [ARCHITECTURE.md](ARCHITECTURE.md) 和 [docs/adr/](docs/adr/)。
+
+引擎本身不依赖 Obsidian 或任何特定 UI；客户端与插件都是参考集成。分层与扩展点见
+[docs/engine.md](docs/engine.md)。
 
 ## 快速开始
 
@@ -136,6 +140,7 @@ flutter run -d windows \
 | 文档 | 内容 |
 | --- | --- |
 | [docs/getting-started.md](docs/getting-started.md) | 首次部署、目录结构、第一条笔迹 |
+| [docs/engine.md](docs/engine.md) | 引擎边界、集成表面、参考实现与扩展方式 |
 | [docs/self-hosting.md](docs/self-hosting.md) | TLS 反代、备份、升级、更新通道 |
 | [docs/configuration.md](docs/configuration.md) | 全部环境变量与默认值 |
 | [docs/client-builds.md](docs/client-builds.md) | Windows / Android / iOS 构建、签名、FFI 重生成 |
@@ -157,7 +162,7 @@ flutter run -d windows \
 | `inkcore/` | 客户端/服务端共享的笔迹模型与 CRDT schema |
 | `client_flutter/` | Flutter 原生客户端（Windows/Android/iOS 工程，Rust FFI） |
 | `client/` | TypeScript + React + Tauri 回退客户端 |
-| `obsidian-plugin/` | Obsidian 按页打开插件 |
+| `obsidian-plugin/` | Obsidian 集成示例（刷新本地 PDF + 按页唤起） |
 | `contracts/` | Wire Protocol / 限额 / 几何参数契约 |
 | `docs/` | 使用、部署、安全与 ADR 文档 |
 | `scripts/` | 契约校验、版本一致性、构建与发布脚本 |
