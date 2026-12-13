@@ -14,7 +14,9 @@
    <vault>/.obsidian/plugins/inklayer-pdf-sync/
    ```
 
-2. 在 Obsidian → 设置 → 第三方插件 中启用 **Vessel PDF PDF Sync**。
+   > 目录名与 manifest `id` 保留 `inklayer-pdf-sync`，以兼容已有安装和升级。
+
+2. 在 Obsidian → 设置 → 第三方插件 中启用 **Vessel PDF Sync**。
 3. 打开插件设置，填写：
    - **Server URL**：例如 `http://127.0.0.1:7801`
    - **Token**：与服务端 `INKLAYER_TOKEN` 一致

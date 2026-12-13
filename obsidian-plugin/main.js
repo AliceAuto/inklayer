@@ -1,9 +1,9 @@
 /*
- * InkLayer PDF Sync for Obsidian.
+ * Vessel PDF Sync for Obsidian.
  *
- * Obsidian's built-in PDF view caches the document. InkLayer updates the
+ * Obsidian's built-in PDF view caches the document. Vessel PDF updates the
  * backing PDF incrementally, so the file on disk changes without the viewer
- * necessarily re-reading it. This plugin polls the InkLayer document metadata
+ * necessarily re-reading it. This plugin polls the Vessel PDF document metadata
  * at a low frequency and asks Obsidian to reload the active PDF when ink_rev
  * changes.
  *
@@ -13,7 +13,7 @@
  * document at the current page on those devices.
  *
  * Install: copy this folder to <vault>/.obsidian/plugins/inklayer-pdf-sync/
- * and enable "InkLayer PDF Sync" in Community plugins.
+ * and enable "Vessel PDF Sync" in Community plugins.
  */
 const {
   Menu,
@@ -106,7 +106,7 @@ class InkLayerPdfSyncPlugin extends Plugin {
     });
     this.addCommand({
       id: "reload-target",
-      name: "重新读取当前 PDF 的 InkLayer 文档",
+      name: "重新读取当前 PDF 的 Vessel PDF 文档",
       callback: () => {
         this.target = null;
         this.tick(true);
@@ -243,7 +243,7 @@ class InkLayerPdfSyncPlugin extends Plugin {
    */
   openRemoteMenu(view, event) {
     if (!(view && view.file instanceof TFile)) {
-      new Notice("InkLayer：当前视图没有可发送的 PDF");
+      new Notice("Vessel PDF：当前视图没有可发送的 PDF");
       return;
     }
     const menu = new Menu();
@@ -281,7 +281,7 @@ class InkLayerPdfSyncPlugin extends Plugin {
         throw: false,
       }),
       5000,
-      "读取 InkLayer 文档",
+      "读取 Vessel PDF 文档",
     );
     if (response.status !== 200) {
       const detail =
@@ -358,7 +358,7 @@ class InkLayerPdfSyncPlugin extends Plugin {
   async openOnTier(tier, view) {
     const file = view && view.file;
     if (!(file instanceof TFile)) {
-      new Notice("InkLayer：PDF 视图已关闭，无法发送");
+      new Notice("Vessel PDF：PDF 视图已关闭，无法发送");
       return;
     }
     let docId;
@@ -368,7 +368,7 @@ class InkLayerPdfSyncPlugin extends Plugin {
       page = await this.resolvePage(view);
     } catch (error) {
       new Notice(
-        `InkLayer 唤出${tier.label}失败：${describeError(error)}`,
+        `Vessel PDF 唤出${tier.label}失败：${describeError(error)}`,
         8000,
       );
       return;
@@ -387,21 +387,21 @@ class InkLayerPdfSyncPlugin extends Plugin {
     }
     if (errors.length >= tier.targets.length) {
       new Notice(
-        `InkLayer 唤出${tier.label}失败：${describeError(errors[0])}`,
+        `Vessel PDF 唤出${tier.label}失败：${describeError(errors[0])}`,
         8000,
       );
       return;
     }
     if (delivered > 0) {
       const extra = delivered > 1 ? ` · ${delivered} 台` : "";
-      new Notice(`InkLayer 已唤出${tier.label}编辑 · 第 ${page} 页${extra}`);
+      new Notice(`Vessel PDF 已唤出${tier.label}编辑 · 第 ${page} 页${extra}`);
     } else if (queued) {
       new Notice(
-        `InkLayer：${tier.label}不在线，已排队 5 分钟；上线后自动打开第 ${page} 页`,
+        `Vessel PDF：${tier.label}不在线，已排队 5 分钟；上线后自动打开第 ${page} 页`,
         6000,
       );
     } else {
-      new Notice(`InkLayer：请求已提交，${tier.label}尚未确认`, 6000);
+      new Notice(`Vessel PDF：请求已提交，${tier.label}尚未确认`, 6000);
     }
   }
 
@@ -447,7 +447,7 @@ class InkLayerPdfSyncPlugin extends Plugin {
       throw: false,
     });
     if (response.status !== 200) {
-      throw new Error(`InkLayer 未索引该 PDF (${response.status})`);
+      throw new Error(`Vessel PDF 未索引该 PDF (${response.status})`);
     }
     const doc = response.json;
     return {
@@ -492,7 +492,7 @@ class InkLayerPdfSyncPlugin extends Plugin {
     } catch (error) {
       if (!this.offline) {
         this.offline = true;
-        new Notice(`InkLayer PDF Sync: ${describeError(error)}`);
+        new Notice(`Vessel PDF Sync: ${describeError(error)}`);
       }
     } finally {
       this.busy = false;
@@ -508,11 +508,11 @@ class InkLayerPdfSyncPlugin extends Plugin {
       throw: false,
     });
     if (response.status !== 200) {
-      throw new Error(`读取 InkLayer 文档失败 (${response.status})`);
+      throw new Error(`读取 Vessel PDF 文档失败 (${response.status})`);
     }
     const value = Number(response.json.ink_rev);
     if (!Number.isFinite(value)) {
-      throw new Error("InkLayer 返回了无效的 ink_rev");
+      throw new Error("Vessel PDF 返回了无效的 ink_rev");
     }
     return value;
   }
@@ -528,7 +528,7 @@ class InkLayerPdfSyncPlugin extends Plugin {
 
     if (this.settings.refreshMode === "reopen") {
       await this.reopenView(leaf, target.file);
-      new Notice("InkLayer PDF 已刷新");
+      new Notice("Vessel PDF 已刷新");
       return;
     }
 
@@ -538,7 +538,7 @@ class InkLayerPdfSyncPlugin extends Plugin {
       if (typeof view[method] !== "function") continue;
       try {
         await view[method](target.file);
-        new Notice("InkLayer PDF 已刷新");
+        new Notice("Vessel PDF 已刷新");
         return;
       } catch (_) {
         // Try the next hook.
@@ -546,7 +546,7 @@ class InkLayerPdfSyncPlugin extends Plugin {
     }
 
     await this.reopenView(leaf, target.file);
-    new Notice("InkLayer PDF 已刷新");
+    new Notice("Vessel PDF 已刷新");
   }
 
   async reopenView(leaf, file) {
@@ -573,11 +573,11 @@ class InkLayerPdfSyncSettingTab extends PluginSettingTab {
   display() {
     const { containerEl } = this;
     containerEl.empty();
-    containerEl.createEl("h2", { text: "InkLayer PDF Sync" });
+    containerEl.createEl("h2", { text: "Vessel PDF Sync" });
 
     new Setting(containerEl)
       .setName("服务端地址")
-      .setDesc("InkLayer 服务端地址，例如 http://192.168.10.106:7801")
+      .setDesc("Vessel PDF 服务端地址，例如 http://127.0.0.1:7801")
       .addText((text) =>
         text
           .setPlaceholder(DEFAULTS.serverUrl)
