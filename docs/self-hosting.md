@@ -129,7 +129,7 @@ curl -s http://127.0.0.1:7801/api/v1/health
 
 ```bash
 # Flutter 通道（Windows 安装包 + Android APK）
-node scripts/publish-flutter-release.mjs 0.4.37 --notes "..."
+node scripts/publish-flutter-release.mjs 0.4.38 --notes "..."
 
 # Tauri / Web 通道
 node scripts/publish-release.mjs 0.2.1 --notes "..."

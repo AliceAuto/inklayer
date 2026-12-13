@@ -198,14 +198,14 @@ EDIT_BEGIN(doc_id)
 | 外部修改 reconcile | 已实现（`epoch` + watcher） |
 | 显式 session begin/end | 已实现（HTTP，`flush` 后返回） |
 | 会话租约/心跳/过期 | 已实现（45 s TTL，过期后台 flush） |
-| 控制请求状态查询 | **未实现** |
+| 控制请求状态查询 | 已实现（queued/delivered/opened/editing/ended） |
 | 快照缺失导入策略 | **未实现** |
 
 ## 8. 兼容与落地顺序
 
 1. ✅ HTTP session API（不改 Wire Protocol），客户端打开文档后调用；
 2. ✅ `EDIT_END(flush=true)` 复用 `hub.flush` + snapshot；
-3. 控制面增加 `request_id` 状态查询，插件可选使用；
+3. ✅ 控制面 `request_id` 状态查询与客户端上报；
 4. 再评估是否把 session 帧并入 `inklayer.v1`，需要协议版本号与旧客户端降级；
 5. 最后做快照缺失导入与 sidecar 导出。
 
@@ -313,7 +313,9 @@ OneNote 的链接模型可以借鉴：本地用 `onenote://`，云端用 HTTPS�
 
 - 已支持 `vesselpdf://` 规范 scheme，并兼容旧 `inklayer://`；
 - 已实现 `GET /open` landing（尝试唤起客户端并提供下载 fallback）；
-- 还没有 `/edit` 签名链接与控制请求状态查询。
+- 已实现控制请求状态：`GET /api/v1/control/requests/{id}` 与目标端
+  `POST /api/v1/control/requests/{id}/status`；
+- 还没有 `/edit` 签名链接。
 
 这三项是下一阶段的集成工作，不应塞进 CRDT 或编辑会话状态机里。
 

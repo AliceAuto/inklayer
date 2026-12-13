@@ -79,6 +79,7 @@ class _ViewerPageState extends State<ViewerPage>
     if (widget.openRequestId != oldWidget.openRequestId &&
         widget.openRequestId != null &&
         widget.initialPage != null) {
+      _controller?.setControlRequestId(widget.openRequestId);
       _controller?.goToPage(widget.initialPage!);
     }
   }
@@ -104,6 +105,7 @@ class _ViewerPageState extends State<ViewerPage>
         onTextEditRequest: _requestTextEdit,
         forceTouchPan: widget.forceTouchPan,
         initialPage: widget.initialPage ?? 1,
+        controlRequestId: widget.openRequestId,
       );
       controller.setPredictionGain(await PredictionSettings.loadGain());
       controller.setPointerGuard(_isPointerOverChrome);

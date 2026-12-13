@@ -183,7 +183,7 @@ class ApiClient {
   ///
   /// This is used by a local `vesselpdf://...&target=android` link: the link
   /// is resolved locally, but the actual wake-up is relayed through the server.
-  Future<({int delivered, bool queued})> controlOpen({
+  Future<({String requestId, int delivered, bool queued})> controlOpen({
     required String docId,
     required int page,
     required String target,
@@ -211,7 +211,53 @@ class ApiClient {
       _decodeJson(response, action: '发送跨设备打开请求'),
       action: '发送跨设备打开请求',
     );
-    return (delivered: _asInt(map['delivered']), queued: map['queued'] == true);
+    return (
+      requestId: _asString(map['request_id']),
+      delivered: _asInt(map['delivered']),
+      queued: map['queued'] == true,
+    );
+  }
+
+  /// Current state of a cross-device control request.
+  Future<String> controlRequestState(String requestId) async {
+    final response = await _send(
+      () => _http.get(
+        _uri('/api/v1/control/requests/${Uri.encodeComponent(requestId)}'),
+        headers: _headers,
+      ),
+      action: '查询远程打开状态',
+    );
+    final map = _asMap(
+      _decodeJson(response, action: '查询远程打开状态'),
+      action: '查询远程打开状态',
+    );
+    return map['state']?.toString() ?? 'queued';
+  }
+
+  /// Target client report: opened / editing / ended.
+  Future<void> reportControlStatus(
+    String requestId,
+    String status, {
+    String? clientId,
+  }) async {
+    if (requestId.isEmpty) return;
+    final response = await _send(
+      () => _http.post(
+        _uri(
+          '/api/v1/control/requests/${Uri.encodeComponent(requestId)}/status',
+        ),
+        headers: <String, String>{
+          ..._headers,
+          'Content-Type': 'application/json',
+        },
+        body: jsonEncode(<String, Object?>{
+          'status': status,
+          'client_id': clientId,
+        }),
+      ),
+      action: '上报远程打开状态',
+    );
+    _decodeJson(response, action: '上报远程打开状态');
   }
 
   /// 开始一次显式编辑会话。服务端不可用/旧版本不支持时调用方应容错。

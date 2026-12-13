@@ -1006,6 +1006,8 @@ URL 带 `?e=<当前 epoch>` 时返回 `Cache-Control: public, max-age=31536000, 
 - `POST /api/v1/control/open`：`{doc_id, page, target, intent?, rect?, source?}`；`intent=edit|view`，服务端校验 doc 存在、`page ∈ 1..=page_count`，然后推送。
 - `GET /open?doc=...&page=...&target=...&intent=...`：公开 landing，尝试唤起 `vesselpdf://`，失败时提供下载回退。
 - `GET /api/v1/control/clients`：列出在线 `client/kind`，用于指定单台设备。
+- `GET /api/v1/control/requests/{request_id}`：查询 `queued/delivered/opened/editing/ended`。
+- `POST /api/v1/control/requests/{request_id}/status`：目标客户端上报 `opened|editing|ended`。
 - Obsidian 插件（`obsidian-plugin/`）在 PDF 视图标题栏注册发送按钮，只暴露两档：移动端向 `android` + `ios` 各发一次，PC 向 `pc` 发一次；菜单先本地渲染，选中档位后才解析 `doc_id` 并发送，未索引路径在通知中给出完整路径与 `INKLAYER_WATCH_ROOTS` 提示。
 - `target`：`all` / `pc` / `android` / `ios` / 精确设备名；离线请求进入 300s TTL 队列并在连接时补发。
 - 消息：`{"type":"open","request_id":"...","doc_id":"...","page":N,"rect":[...]?, "source":"..."}`。

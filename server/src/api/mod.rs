@@ -52,6 +52,14 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/v1/control/open", post(crate::control::open))
         .route("/api/v1/control/ws", get(crate::control::ws))
         .route("/api/v1/control/clients", get(crate::control::clients))
+        .route(
+            "/api/v1/control/requests/{request_id}",
+            get(crate::control::request_status),
+        )
+        .route(
+            "/api/v1/control/requests/{request_id}/status",
+            post(crate::control::update_request_status),
+        )
         .route("/api/v1/releases/latest", get(releases::latest))
         .route(
             "/api/v1/releases/{channel}/latest",

@@ -118,6 +118,7 @@ class ViewerController extends ChangeNotifier {
     this.onTextEditRequest,
     this.forceTouchPan = false,
     int initialPage = 1,
+    this.controlRequestId,
   }) : _manifest = manifest,
        _pageIndex = _clampPage(manifest, initialPage),
        transformer = CoordTransformer(
@@ -138,6 +139,7 @@ class ViewerController extends ChangeNotifier {
     ValueChanged<TextAnnotation>? onTextEditRequest,
     bool forceTouchPan = false,
     int initialPage = 1,
+    String? controlRequestId,
   }) async {
     final controller = ViewerController._(
       api: api,
@@ -153,6 +155,7 @@ class ViewerController extends ChangeNotifier {
       onTextEditRequest: onTextEditRequest,
       forceTouchPan: forceTouchPan,
       initialPage: initialPage,
+      controlRequestId: controlRequestId,
     );
     await controller._initialize();
     return controller;
@@ -171,6 +174,9 @@ class ViewerController extends ChangeNotifier {
 
   /// Tablets keep one finger for panning; only a pen/mouse draws.
   final bool forceTouchPan;
+
+  /// Control request that caused this document to open, if any.
+  String? controlRequestId;
 
   final InkPageModel ink = InkPageModel();
   final BrushSettings brushes = BrushSettings();
@@ -463,6 +469,14 @@ class ViewerController extends ChangeNotifier {
           return;
         }
         _editSessionId = session.sessionId;
+        final requestId = controlRequestId;
+        if (requestId != null && requestId.isNotEmpty) {
+          unawaited(
+            api
+                .reportControlStatus(requestId, 'editing', clientId: author)
+                .catchError((_) {}),
+          );
+        }
         _sessionHeartbeat?.cancel();
         _sessionHeartbeat = Timer.periodic(const Duration(seconds: 15), (_) {
           final id = _editSessionId;
@@ -492,15 +506,31 @@ class ViewerController extends ChangeNotifier {
     _sessionHeartbeat?.cancel();
     _sessionHeartbeat = null;
     final id = _editSessionId;
+    final requestId = controlRequestId;
     _editSessionId = null;
     if (id == null) return;
     unawaited(() async {
       try {
         await api.endSession(id, flush: true);
+        if (requestId != null && requestId.isNotEmpty) {
+          await api.reportControlStatus(requestId, 'ended', clientId: author);
+        }
       } catch (error) {
         debugPrint('edit session end failed: $error');
       }
     }());
+  }
+
+  void setControlRequestId(String? requestId) {
+    controlRequestId = requestId;
+    if (requestId == null || requestId.isEmpty || _editSessionId == null) {
+      return;
+    }
+    unawaited(
+      api
+          .reportControlStatus(requestId, 'editing', clientId: author)
+          .catchError((_) {}),
+    );
   }
 
   void _refreshTileSourceListeners() {

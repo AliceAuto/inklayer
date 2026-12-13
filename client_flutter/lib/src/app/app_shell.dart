@@ -290,8 +290,36 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
             ? '已发送到 $target'
             : '目标 $target 不在线，已排队（5 分钟内上线后打开）',
       );
+      if (result.requestId.isNotEmpty) {
+        unawaited(_watchRemoteRequest(result.requestId, target));
+      }
     } catch (error) {
       if (mounted) _showMessage('跨设备唤起失败：$error');
+    }
+  }
+
+  Future<void> _watchRemoteRequest(String requestId, String target) async {
+    final client = _client;
+    if (client == null) return;
+    var last = '';
+    for (var attempt = 0; attempt < 30; attempt += 1) {
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      if (!mounted) return;
+      try {
+        final state = await client.controlRequestState(requestId);
+        if (state != last) {
+          last = state;
+          if (state == 'opened' || state == 'editing') {
+            _showMessage(
+              state == 'editing' ? '$target 已开始编辑' : '$target 已打开文档',
+            );
+          }
+          if (state == 'editing' || state == 'ended') return;
+        }
+      } catch (_) {
+        // The request may be expired or the client disconnected.
+        return;
+      }
     }
   }
 
@@ -356,6 +384,14 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
       _requestedPage = request.page;
       _openRequestId = request.requestId;
     });
+    final client = _client;
+    if (client != null && request.requestId.isNotEmpty) {
+      unawaited(
+        client
+            .reportControlStatus(request.requestId, 'opened')
+            .catchError((_) {}),
+      );
+    }
     unawaited(_bringToFront());
   }
 

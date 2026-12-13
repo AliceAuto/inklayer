@@ -35,6 +35,31 @@ use uuid::Uuid;
 
 const PENDING_TTL: Duration = Duration::from_secs(300);
 const MAX_PENDING: usize = 128;
+const REQUEST_TTL: Duration = Duration::from_secs(3600);
+const MAX_REQUESTS: usize = 512;
+
+#[derive(Clone)]
+struct RequestRecord {
+    request_id: String,
+    doc_id: String,
+    page: u32,
+    target: String,
+    intent: String,
+    created: Instant,
+    delivered: usize,
+    state: String,
+}
+
+fn request_rank(state: &str) -> u8 {
+    match state {
+        "queued" => 0,
+        "delivered" => 1,
+        "opened" => 2,
+        "editing" => 3,
+        "ended" => 4,
+        _ => 0,
+    }
+}
 
 #[derive(Clone)]
 pub struct ControlHub {
@@ -45,6 +70,7 @@ struct Inner {
     connections: DashMap<String, Connection>,
     next_generation: AtomicU64,
     pending: Mutex<VecDeque<PendingOpen>>,
+    requests: DashMap<String, RequestRecord>,
 }
 
 struct Connection {
@@ -88,6 +114,7 @@ impl ControlHub {
                 connections: DashMap::new(),
                 next_generation: AtomicU64::new(1),
                 pending: Mutex::new(VecDeque::new()),
+                requests: DashMap::new(),
             }),
         }
     }
@@ -123,6 +150,7 @@ impl ControlHub {
                 && item.delivered.insert(client.to_string())
             {
                 deliver.push(item.command());
+                self.mark_delivered(&item.request_id);
             }
             keep.push_back(item);
         }
@@ -173,6 +201,15 @@ impl ControlHub {
                 delivered += 1;
             }
         }
+        self.note_request(
+            request_id,
+            doc_id,
+            page,
+            target,
+            intent,
+            delivered,
+            if delivered > 0 { "delivered" } else { "queued" },
+        );
         if delivered > 0 {
             return (delivered, false);
         }
@@ -195,6 +232,89 @@ impl ControlHub {
             delivered: HashSet::new(),
         });
         (0, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn note_request(
+        &self,
+        request_id: &str,
+        doc_id: &str,
+        page: u32,
+        target: &str,
+        intent: &str,
+        delivered: usize,
+        state: &str,
+    ) {
+        self.prune_requests();
+        self.inner.requests.insert(
+            request_id.to_string(),
+            RequestRecord {
+                request_id: request_id.to_string(),
+                doc_id: doc_id.to_string(),
+                page,
+                target: target.to_string(),
+                intent: intent.to_string(),
+                created: Instant::now(),
+                delivered,
+                state: state.to_string(),
+            },
+        );
+    }
+
+    fn prune_requests(&self) {
+        let now = Instant::now();
+        self.inner
+            .requests
+            .retain(|_, record| now.duration_since(record.created) <= REQUEST_TTL);
+        while self.inner.requests.len() >= MAX_REQUESTS {
+            let key = self
+                .inner
+                .requests
+                .iter()
+                .min_by_key(|entry| entry.created)
+                .map(|entry| entry.key().clone());
+            let Some(key) = key else { break };
+            self.inner.requests.remove(&key);
+        }
+    }
+
+    fn mark_delivered(&self, request_id: &str) {
+        if let Some(mut record) = self.inner.requests.get_mut(request_id) {
+            record.delivered = record.delivered.saturating_add(1);
+            if request_rank(&record.state) < request_rank("delivered") {
+                record.state = "delivered".to_string();
+            }
+        }
+    }
+
+    pub fn request_status(&self, request_id: &str) -> Option<Value> {
+        self.prune_requests();
+        let record = self.inner.requests.get(request_id)?.clone();
+        Some(json!({
+            "request_id": record.request_id,
+            "doc_id": record.doc_id,
+            "page": record.page,
+            "target": record.target,
+            "intent": record.intent,
+            "state": record.state,
+            "delivered": record.delivered,
+            "age_ms": record.created.elapsed().as_millis() as u64,
+        }))
+    }
+
+    pub fn update_request_status(&self, request_id: &str, status: &str) -> Option<Value> {
+        self.prune_requests();
+        let mut record = self.inner.requests.get_mut(request_id)?;
+        if request_rank(status) == 0 && status != "queued" {
+            return None;
+        }
+        if request_rank(status) >= request_rank(&record.state) {
+            record.state = status.to_string();
+        }
+        Some(json!({
+            "request_id": record.request_id,
+            "state": record.state,
+        }))
     }
 
     fn clients(&self) -> Vec<(String, String)> {
@@ -304,6 +424,51 @@ pub async fn open(
         "delivered": delivered,
         "queued": queued,
     })))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RequestStatusUpdate {
+    pub status: String,
+    #[serde(default)]
+    pub client_id: Option<String>,
+}
+
+pub async fn request_status(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Path(request_id): axum::extract::Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    state
+        .control
+        .request_status(&request_id)
+        .map(Json)
+        .ok_or_else(|| ApiError::NotFound("control request not found or expired".to_string()))
+}
+
+pub async fn update_request_status(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Path(request_id): axum::extract::Path<String>,
+    Json(update): Json<RequestStatusUpdate>,
+) -> Result<Json<Value>, ApiError> {
+    let status = update.status.trim().to_ascii_lowercase();
+    if !matches!(status.as_str(), "opened" | "editing" | "ended") {
+        return Err(ApiError::BadRequest(
+            "status must be opened, editing or ended".to_string(),
+        ));
+    }
+    let client = update.client_id.as_deref().map(|value| {
+        value
+            .trim()
+            .chars()
+            .filter(|ch| !ch.is_control())
+            .take(120)
+            .collect::<String>()
+    });
+    tracing::debug!(%request_id, %status, client = ?client, "control request status");
+    state
+        .control
+        .update_request_status(&request_id, &status)
+        .map(Json)
+        .ok_or_else(|| ApiError::NotFound("control request not found or expired".to_string()))
 }
 
 pub async fn clients(State(state): State<Arc<AppState>>) -> Json<Value> {
@@ -504,6 +669,30 @@ mod tests {
         assert!(!target_matches("pc", "device-a", "android"));
         assert!(target_matches("device-a", "device-a", "android"));
         assert!(!target_matches("device-b", "device-a", "android"));
+    }
+
+    #[test]
+    fn control_request_status_advances_monotonically() {
+        let hub = ControlHub::new();
+        let (delivered, queued) = hub.publish(
+            "req-1",
+            &"a".repeat(64),
+            2,
+            "device-missing",
+            "edit",
+            None,
+            Some("test"),
+        );
+        assert_eq!(delivered, 0);
+        assert!(queued);
+        let queued_status = hub.request_status("req-1").unwrap();
+        assert_eq!(queued_status["state"], "queued");
+        assert!(hub.update_request_status("req-1", "opened").is_some());
+        assert!(hub.update_request_status("req-1", "editing").is_some());
+        assert!(hub.update_request_status("req-1", "ended").is_some());
+        // An older state must not move the request backwards.
+        assert!(hub.update_request_status("req-1", "opened").is_some());
+        assert_eq!(hub.request_status("req-1").unwrap()["state"], "ended");
     }
 
     #[test]

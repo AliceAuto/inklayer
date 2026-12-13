@@ -15,6 +15,17 @@
 - 系统菜单 / 拖放打开
 - 更多真实手写笔设备的延迟与掌压验收
 
+## [0.4.38] - 2026-12-13
+
+### Added
+
+- 跨设备唤起状态回执：
+  - 请求方查询 `GET /api/v1/control/requests/{id}`；
+  - 目标客户端上报 `opened/editing/ended`；
+  - Flutter 转发链接后轮询状态，显示“已打开/已开始编辑”。
+- 控制请求记录保存 1 小时，带 TTL，避免无限增长。
+- 编辑会话 `editing/ended` 状态与 `request_id` 关联，目标端关闭文档时可回报结束。
+
 ## [0.4.37] - 2026-12-13
 
 ### Added
@@ -158,7 +169,8 @@
 - 机器可读协议契约与架构决策记录。
 - 坐标变换、笔迹几何、同步与烘焙测试基线。
 
-[Unreleased]: https://github.com/AliceAuto/vessel-pdf/compare/v0.4.37...HEAD
+[Unreleased]: https://github.com/AliceAuto/vessel-pdf/compare/v0.4.38...HEAD
+[0.4.38]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.38
 [0.4.37]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.37
 [0.4.36]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.36
 [0.4.35]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.35
