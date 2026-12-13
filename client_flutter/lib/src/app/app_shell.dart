@@ -13,6 +13,7 @@ import '../ui/connect_page.dart';
 import '../ui/library_panel.dart';
 import '../sync/control_client.dart';
 import '../ui/theme.dart';
+import '../ui/app_logo.dart';
 import '../viewer/viewer_page.dart';
 
 /// 应用根组件：加载本地配置与主题，在连接页和主工作区之间切换。
@@ -661,23 +662,7 @@ class _TopBar extends StatelessWidget {
               left: onOpenLibrary != null ? 2 : 4,
               right: 2,
             ),
-            child: Container(
-              width: 27,
-              height: 27,
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [scheme.primary, scheme.primaryContainer],
-                ),
-                borderRadius: BorderRadius.circular(7),
-              ),
-              child: Icon(
-                Icons.gesture_rounded,
-                size: 16,
-                color: scheme.onPrimary,
-              ),
-            ),
+            child: const AppLogo(size: 27),
           ),
           const SizedBox(width: 8),
           Text(
@@ -968,23 +953,7 @@ class _BootScreen extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Container(
-              width: 46,
-              height: 46,
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [scheme.primary, scheme.primaryContainer],
-                ),
-                borderRadius: BorderRadius.circular(13),
-              ),
-              child: Icon(
-                Icons.gesture_rounded,
-                color: scheme.onPrimary,
-                size: 24,
-              ),
-            ),
+            const AppLogo(size: 46),
             const SizedBox(height: 16),
             Text(
               'Vessel PDF',

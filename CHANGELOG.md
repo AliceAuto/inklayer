@@ -15,6 +15,14 @@
 - 系统菜单 / 拖放打开
 - 更多真实手写笔设备的延迟与掌压验收
 
+## [0.4.33] - 2026-12-13
+
+### Fixed
+
+- 应用内品牌图标与系统/安装包图标不一致：连接页、顶部栏和空文档页此前使用
+  通用手势图标，现在统一使用 Vessel PDF 应用图标。
+- 图标资源生成脚本的旧品牌描述与 favicon 无障碍标签更新为 Vessel PDF。
+
 ## [0.4.32] - 2026-12-13
 
 ### Changed
@@ -100,6 +108,7 @@
 - 机器可读协议契约与架构决策记录。
 - 坐标变换、笔迹几何、同步与烘焙测试基线。
 
-[Unreleased]: https://github.com/AliceAuto/vessel-pdf/compare/v0.4.32...HEAD
+[Unreleased]: https://github.com/AliceAuto/vessel-pdf/compare/v0.4.33...HEAD
+[0.4.33]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.33
 [0.4.32]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.32
 [0.4.31]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.31

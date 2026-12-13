@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render the InkLayer icon set from one parametric drawing.
+"""Render the Vessel PDF icon set from one parametric drawing.
 
 Concept: a white PDF sheet with a folded corner, a second translucent sheet
 behind it (the "layer"), a highlighter band on the paper and a pressure-sensitive
@@ -16,6 +16,7 @@ Outputs
   client/public/icons/icon-maskable-512.png
   client/public/icons/apple-touch-icon.png
   client/public/favicon.svg               vector brand mark
+  client_flutter/assets/brand/app_icon.png  in-app title/connect logo
 
 Then run, from `client/`:
 
@@ -38,6 +39,7 @@ from PIL import Image, ImageDraw, ImageFilter
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "scripts" / "icons-src"
 PUBLIC_ICONS = ROOT / "client" / "public" / "icons"
+FLUTTER_ASSETS = ROOT / "client_flutter" / "assets" / "brand"
 
 # Palette (matches client/src/styles.css).
 INK_TOP = (11, 19, 43)  # #0B132B
@@ -249,7 +251,7 @@ def compose(size: int, mode: str = "app") -> Image.Image:
     return canvas.resize((size, size), Image.LANCZOS)
 
 
-FAVICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="InkLayer">
+FAVICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Vessel PDF">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#0B132B"/>
@@ -274,6 +276,7 @@ FAVICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" rol
 def main() -> None:
     SRC.mkdir(parents=True, exist_ok=True)
     PUBLIC_ICONS.mkdir(parents=True, exist_ok=True)
+    FLUTTER_ASSETS.mkdir(parents=True, exist_ok=True)
 
     compose(1024, "app").save(SRC / "app-icon.png")
     compose(1024, "bg").save(SRC / "app-icon-bg.png")
@@ -294,6 +297,7 @@ def main() -> None:
     compose(512, "app").save(PUBLIC_ICONS / "icon-512.png")
     compose(512, "maskable").save(PUBLIC_ICONS / "icon-maskable-512.png")
     compose(180, "app").save(PUBLIC_ICONS / "apple-touch-icon.png")
+    compose(256, "app").save(FLUTTER_ASSETS / "app_icon.png")
     (ROOT / "client" / "public" / "favicon.svg").write_text(FAVICON_SVG, encoding="utf-8")
 
     # Extra desktop sizes that `tauri icon` does not emit; keeps the folder free

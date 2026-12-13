@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api/api_client.dart';
 import '../platform/config_store.dart';
+import 'app_logo.dart';
 
 /// 连接页：输入服务端地址与访问令牌，验证成功后回调 [onConnected]。
 class ConnectPage extends StatefulWidget {
@@ -214,30 +215,7 @@ class _ConnectPageState extends State<ConnectPage> {
         children: [
           Row(
             children: [
-              Container(
-                width: 46,
-                height: 46,
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: [scheme.primary, scheme.primaryContainer],
-                  ),
-                  borderRadius: BorderRadius.circular(13),
-                  boxShadow: [
-                    BoxShadow(
-                      color: scheme.primary.withValues(alpha: 0.25),
-                      blurRadius: 12,
-                      offset: const Offset(0, 4),
-                    ),
-                  ],
-                ),
-                child: Icon(
-                  Icons.gesture_rounded,
-                  color: scheme.onPrimary,
-                  size: 24,
-                ),
-              ),
+              const AppLogo(size: 46),
               const SizedBox(width: 14),
               Expanded(
                 child: Column(
