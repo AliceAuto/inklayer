@@ -7,4 +7,4 @@ rust-version = "1.85"
 description = "Shared ink model and CRDT schema for InkLayer"
 
 [dependencies]
-yrs = "0.18"
+yrs = "0.28"
