@@ -236,9 +236,33 @@ vesselpdf://edit?doc=<64hex>&page=3
 https://<server>/open?doc=<64hex>&page=3
 ```
 
-- `vesselpdf://open`：本机已安装客户端时，直接打开文档和页码；
-- `vesselpdf://edit`：本机客户端打开后自动进入 `EDIT_BEGIN`；
-- `https://.../open`：浏览器/其他设备可点击的 web fallback，由服务端决定跳转或提示安装客户端。
+- `vesselpdf://open`：由本机 **link resolver** 处理，可以打开本地客户端，也可以转发到另一台设备；
+- `vesselpdf://edit`：同上，但目标是进入 `EDIT_BEGIN` 的编辑端；
+- `https://.../open`：服务端侧 resolver，适合浏览器、其他设备或没有注册自定义 scheme 的环境。
+
+### 链接是逻辑入口，HTTP 可以被封装
+
+“本地链接”不等于“只能打开本地编辑器”。更准确地说：
+
+```text
+vesselpdf://edit?doc=<id>&page=3&target=android
+        │
+        ▼
+  本机 link resolver
+        ├─ target=local / 省略  → 打开本机客户端
+        ├─ target=pc/android/ios → 本机 resolver 调服务端 control API
+        └─ target=device-xxxx    → 局域网直连或服务端 relay
+```
+
+用户看到的是一个本地 link；resolver 内部可以走 HTTP/WebSocket 到服务端，再由服务端唤醒
+另一台设备。HTTP 是链接解析的实现细节，不是链接协议本身。
+
+约束：
+
+- 链接里只放 `doc_id`、页码、目标、意图；**不放 token**；
+- resolver 使用本机已保存的凭证访问服务端；
+- 目标离线时由服务端队列暂存，客户端上线后投递；
+- `https://<server>/edit?...` 是同一逻辑请求的服务端 resolver 变体，适合跨网络分享。
 
 跨设备“让另一台的 Vessel PDF 打开并编辑”不应依赖自定义 scheme，因为 scheme 只在本机
 有注册。它仍应走服务端控制面：
