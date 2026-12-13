@@ -257,4 +257,42 @@ CRDT/快照的传输格式，session 状态仍由 HTTP/WS 协议维护。
 - 客户端同时接受历史 `inklayer://`，避免已复制到 Obsidian/笔记里的旧链接失效；
 - Windows 安装包、Android intent-filter、iOS URL Types 同时注册两个 scheme；
 - 服务端继续提供 `webRoute: /open` 作为浏览器 fallback。
+## 11. 本地链接与远程/云链接
+
+OneNote 的链接模型可以借鉴：本地用 `onenote://`，云端用 HTTPS；Vessel PDF 也应同时支持：
+
+| 场景 | 链接形式 | 解析方 |
+| --- | --- | --- |
+| 本机已安装客户端 | `vesselpdf://open?doc=...&page=3` | 操作系统 → 本地客户端 |
+| 笔记/浏览器/远程分享 | `https://<server>/open?doc=...&page=3` | 服务端 landing page |
+| 远程请求另一台设备编辑 | `https://<server>/edit?doc=...&page=3&target=android` | 服务端控制面 |
+| 旧笔记兼容 | `inklayer://open?...` | 客户端兼容解析 |
+
+### HTTPS landing 的职责
+
+`GET /open` 不应该只返回 302 到自定义 scheme（很多浏览器会拦截），而应：
+
+1. 校验 `doc/page/rect`；
+2. 尝试唤起 `vesselpdf://`；
+3. 失败时显示“已安装客户端 / 下载客户端 / 复制链接”的 fallback 页面；
+4. 不返回 PDF 内容，不要求 token 才能显示落地页。
+
+### 远程编辑链接的认证
+
+`GET /edit` 会触发控制面请求，不能只靠一个可猜测的 `doc_id`。建议：
+
+- 由服务端生成短时效的 HMAC 签名参数（`action=edit`、`doc_id`、`page`、`target`、`exp`）；
+- 或要求浏览器已登录/持有服务端会话；
+- 不把长期 `INKLAYER_TOKEN` 直接放进分享链接；
+- `/edit` 返回 `request_id` 和状态查询地址，和 `POST /api/v1/control/open` 共用队列。
+
+### 当前实现状态
+
+- 已有 `inklayer://open` 自定义 scheme；
+- 还没有 `vesselpdf://` 双注册；
+- 服务端契约已有 `webRoute: "/open"`，但还没有实现 `/open` landing；
+- 还没有 `/edit` 签名链接。
+
+这三项是下一阶段的集成工作，不应塞进 CRDT 或编辑会话状态机里。
+
 
