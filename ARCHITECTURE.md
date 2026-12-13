@@ -1003,7 +1003,8 @@ URL 带 `?e=<当前 epoch>` 时返回 `Cache-Control: public, max-age=31536000, 
 文档协作 WS 只在某文档打开后存在，不能驱动“文档库 → 打开某页”。Flutter 客户端因此额外维护一条控制 WS：
 
 - `GET /api/v1/control/ws?client=<device>&kind=pc|android|ios&token=<token>`：长期连接，20s 服务端 Ping；客户端指数退避重连。
-- `POST /api/v1/control/open`：`{doc_id, page, target, rect?, source?}`；服务端校验 doc 存在、`page ∈ 1..=page_count`，然后推送。
+- `POST /api/v1/control/open`：`{doc_id, page, target, intent?, rect?, source?}`；`intent=edit|view`，服务端校验 doc 存在、`page ∈ 1..=page_count`，然后推送。
+- `GET /open?doc=...&page=...&target=...&intent=...`：公开 landing，尝试唤起 `vesselpdf://`，失败时提供下载回退。
 - `GET /api/v1/control/clients`：列出在线 `client/kind`，用于指定单台设备。
 - Obsidian 插件（`obsidian-plugin/`）在 PDF 视图标题栏注册发送按钮，只暴露两档：移动端向 `android` + `ios` 各发一次，PC 向 `pc` 发一次；菜单先本地渲染，选中档位后才解析 `doc_id` 并发送，未索引路径在通知中给出完整路径与 `INKLAYER_WATCH_ROOTS` 提示。
 - `target`：`all` / `pc` / `android` / `ios` / 精确设备名；离线请求进入 300s TTL 队列并在连接时补发。

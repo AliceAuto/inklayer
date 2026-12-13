@@ -227,7 +227,7 @@ EDIT_BEGIN(doc_id)
 
 ```text
 vesselpdf://open?doc=<64hex>&page=3&rect=x,y,w,h
-vesselpdf://edit?doc=<64hex>&page=3
+vesselpdf://edit?doc=<64hex>&page=3&target=android
 https://<server>/open?doc=<64hex>&page=3
 ```
 
@@ -248,6 +248,10 @@ vesselpdf://edit?doc=<id>&page=3&target=android
         ├─ target=pc/android/ios → 本机 resolver 调服务端 control API
         └─ target=device-xxxx    → 局域网直连或服务端 relay
 ```
+
+当前客户端已实现这条转发：`vesselpdf://open|edit?...&target=android` 在本机解析后，
+如果 target 不是 local，就调用 `POST /api/v1/control/open`（携带 intent），
+由服务端控制面投递到目标设备；目标设备再打开文档并自动 `EDIT_BEGIN`。
 
 用户看到的是一个本地 link；resolver 内部可以走 HTTP/WebSocket 到服务端，再由服务端唤醒
 另一台设备。HTTP 是链接解析的实现细节，不是链接协议本身。

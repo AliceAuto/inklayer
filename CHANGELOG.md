@@ -15,6 +15,17 @@
 - 系统菜单 / 拖放打开
 - 更多真实手写笔设备的延迟与掌压验收
 
+## [0.4.37] - 2026-12-13
+
+### Added
+
+- 跨设备链接唤起：`vesselpdf://open|edit?...&target=android|pc|ios|all|device-*`
+  在同一套 URI 协议下解析；本机 resolver 通过服务端控制面转发到目标设备。
+- 控制面 `POST /api/v1/control/open` 增加 `intent=edit|view`，命令下发时携带
+  `target`/`intent`，目标客户端明确知道这是编辑请求。
+- `GET /open` landing 保留 `target`/`intent` 并写入 `vesselpdf://` 链接。
+- 新增 `vesselpdf://edit` 解析与跨设备链接测试。
+
 ## [0.4.36] - 2026-12-13
 
 ### Added
@@ -147,7 +158,8 @@
 - 机器可读协议契约与架构决策记录。
 - 坐标变换、笔迹几何、同步与烘焙测试基线。
 
-[Unreleased]: https://github.com/AliceAuto/vessel-pdf/compare/v0.4.36...HEAD
+[Unreleased]: https://github.com/AliceAuto/vessel-pdf/compare/v0.4.37...HEAD
+[0.4.37]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.37
 [0.4.36]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.36
 [0.4.35]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.35
 [0.4.34]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.34

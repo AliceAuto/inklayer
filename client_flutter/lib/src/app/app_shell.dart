@@ -257,15 +257,49 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
       _pendingExternalOpen = request;
       return;
     }
+    final target = (request.target ?? '').trim().toLowerCase();
+    if (target.isNotEmpty && target != 'local') {
+      _pendingExternalOpen = null;
+      unawaited(_forwardExternalOpen(request, target));
+      return;
+    }
     _pendingExternalOpen = null;
     _handleControlOpen(request);
+  }
+
+  Future<void> _forwardExternalOpen(
+    OpenDocumentRequest request,
+    String target,
+  ) async {
+    final client = _client;
+    if (client == null) {
+      _pendingExternalOpen = request;
+      return;
+    }
+    try {
+      final result = await client.controlOpen(
+        docId: request.docId,
+        page: request.page,
+        target: target,
+        intent: request.intent ?? 'edit',
+        source: request.source ?? 'deeplink',
+      );
+      if (!mounted) return;
+      _showMessage(
+        result.delivered > 0
+            ? '已发送到 $target'
+            : '目标 $target 不在线，已排队（5 分钟内上线后打开）',
+      );
+    } catch (error) {
+      if (mounted) _showMessage('跨设备唤起失败：$error');
+    }
   }
 
   void _consumePendingExternalOpen() {
     final request = _pendingExternalOpen;
     if (request == null || _config?.hasToken != true) return;
     _pendingExternalOpen = null;
-    _handleControlOpen(request);
+    _applyExternalOpen(request);
   }
 
   Future<void> _bringToFront() async {

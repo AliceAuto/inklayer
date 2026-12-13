@@ -14,10 +14,20 @@ pub struct OpenQuery {
     pub doc: Option<String>,
     pub page: Option<u32>,
     pub rect: Option<String>,
+    pub target: Option<String>,
+    pub intent: Option<String>,
 }
 
 fn valid_doc(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn valid_target(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 80
+        && value
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | '*'))
 }
 
 fn valid_rect(value: &str) -> bool {
@@ -47,10 +57,19 @@ pub async fn open(Query(query): Query<OpenQuery>) -> Response {
         .as_deref()
         .filter(|value| valid_rect(value))
         .map(str::to_string);
-    let mut native = format!("vesselpdf://open?doc={doc}&page={page}");
+    let target = query.target.as_deref().filter(|value| valid_target(value));
+    let intent = match query.intent.as_deref() {
+        Some("view") | Some("read") => "view",
+        _ => "edit",
+    };
+    let mut native = format!("vesselpdf://open?doc={doc}&page={page}&intent={intent}");
     if let Some(rect) = &rect {
         native.push_str("&rect=");
         native.push_str(rect);
+    }
+    if let Some(target) = target {
+        native.push_str("&target=");
+        native.push_str(target);
     }
     let native_attr = escape(&native);
     let html = format!(
@@ -115,6 +134,9 @@ mod tests {
         assert!(valid_doc(&"a".repeat(64)));
         assert!(!valid_doc("abc"));
         assert!(valid_rect("10,20,30,40"));
+        assert!(valid_target("android"));
+        assert!(valid_target("device-abc_1"));
+        assert!(!valid_target("bad target"));
         assert!(!valid_rect("1,2,3"));
         assert!(!valid_rect("1,2,3,NaN"));
     }

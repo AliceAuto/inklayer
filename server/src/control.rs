@@ -59,6 +59,7 @@ struct PendingOpen {
     doc_id: String,
     page: u32,
     target: String,
+    intent: String,
     rect: Option<[f64; 4]>,
     source: Option<String>,
     created: Instant,
@@ -72,6 +73,8 @@ impl PendingOpen {
             "request_id": self.request_id,
             "doc_id": self.doc_id,
             "page": self.page,
+            "target": self.target,
+            "intent": self.intent,
             "rect": self.rect,
             "source": self.source,
         })
@@ -140,12 +143,15 @@ impl ControlHub {
     }
 
     /// Pushes to online clients. If none match, queues for a later reconnect.
+    // These fields mirror the public open request one-to-one.
+    #[allow(clippy::too_many_arguments)]
     fn publish(
         &self,
         request_id: &str,
         doc_id: &str,
         page: u32,
         target: &str,
+        intent: &str,
         rect: Option<[f64; 4]>,
         source: Option<&str>,
     ) -> (usize, bool) {
@@ -154,6 +160,8 @@ impl ControlHub {
             "request_id": request_id,
             "doc_id": doc_id,
             "page": page,
+            "target": target,
+            "intent": intent,
             "rect": rect,
             "source": source,
         });
@@ -180,6 +188,7 @@ impl ControlHub {
             doc_id: doc_id.to_string(),
             page,
             target: target.to_string(),
+            intent: intent.to_string(),
             rect,
             source: source.map(str::to_string),
             created: now,
@@ -216,6 +225,8 @@ pub struct OpenRequest {
     pub page: u32,
     #[serde(default)]
     pub target: String,
+    #[serde(default)]
+    pub intent: Option<String>,
     #[serde(default)]
     pub rect: Option<[f64; 4]>,
     #[serde(default)]
@@ -255,6 +266,7 @@ pub async fn open(
         }
     }
     let target = normalize_target(&request.target)?;
+    let intent = normalize_intent(request.intent.as_deref())?;
     let source = request.source.as_deref().map(|value| {
         value
             .trim()
@@ -269,6 +281,7 @@ pub async fn open(
         &doc_id,
         page,
         &target,
+        &intent,
         request.rect,
         source.as_deref(),
     );
@@ -276,6 +289,7 @@ pub async fn open(
         %doc_id,
         page,
         target = %target,
+        intent = %intent,
         delivered,
         queued,
         "control open request"
@@ -286,6 +300,7 @@ pub async fn open(
         "doc_id": doc_id,
         "page": page,
         "target": target,
+        "intent": intent,
         "delivered": delivered,
         "queued": queued,
     })))
@@ -437,6 +452,16 @@ fn normalize_kind(raw: &str) -> Result<String, ApiError> {
     Ok(kind.to_string())
 }
 
+fn normalize_intent(raw: Option<&str>) -> Result<String, ApiError> {
+    match raw.unwrap_or("edit").trim().to_ascii_lowercase().as_str() {
+        "" | "edit" | "write" => Ok("edit".to_string()),
+        "view" | "read" | "open" => Ok("view".to_string()),
+        _ => Err(ApiError::BadRequest(
+            "intent must be edit or view".to_string(),
+        )),
+    }
+}
+
 fn normalize_target(raw: &str) -> Result<String, ApiError> {
     let value = raw.trim().to_ascii_lowercase();
     if value.is_empty() {
@@ -488,5 +513,8 @@ mod tests {
         assert!(normalize_client("device-abc_1").is_ok());
         assert!(normalize_client("device/abc").is_err());
         assert_eq!(normalize_target("").unwrap(), "all");
+        assert_eq!(normalize_intent(None).unwrap(), "edit");
+        assert_eq!(normalize_intent(Some("view")).unwrap(), "view");
+        assert!(normalize_intent(Some("delete")).is_err());
     }
 }

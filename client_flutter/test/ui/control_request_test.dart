@@ -57,6 +57,16 @@ void main() {
       );
     });
 
+    test('parses edit links with an explicit cross-device target', () {
+      final request = OpenDocumentRequest.tryParseLink(
+        'vesselpdf://edit?doc=$doc&page=7&target=android&intent=edit',
+      );
+      expect(request, isNotNull);
+      expect(request!.page, 7);
+      expect(request.target, 'android');
+      expect(request.intent, 'edit');
+    });
+
     test('accepts a page-relative rect for future focus highlighting', () {
       final request = OpenDocumentRequest.tryParse(<String, Object?>{
         'type': 'open',

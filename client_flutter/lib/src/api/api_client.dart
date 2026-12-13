@@ -179,6 +179,41 @@ class ApiClient {
     return DocManifest.fromJson(_asMap(decoded, action: '加载文档清单'));
   }
 
+  /// Ask the server control plane to open a document on another device.
+  ///
+  /// This is used by a local `vesselpdf://...&target=android` link: the link
+  /// is resolved locally, but the actual wake-up is relayed through the server.
+  Future<({int delivered, bool queued})> controlOpen({
+    required String docId,
+    required int page,
+    required String target,
+    String intent = 'edit',
+    String source = 'link',
+  }) async {
+    final response = await _send(
+      () => _http.post(
+        _uri('/api/v1/control/open'),
+        headers: <String, String>{
+          ..._headers,
+          'Content-Type': 'application/json',
+        },
+        body: jsonEncode(<String, Object?>{
+          'doc_id': docId,
+          'page': page,
+          'target': target,
+          'intent': intent,
+          'source': source,
+        }),
+      ),
+      action: '发送跨设备打开请求',
+    );
+    final map = _asMap(
+      _decodeJson(response, action: '发送跨设备打开请求'),
+      action: '发送跨设备打开请求',
+    );
+    return (delivered: _asInt(map['delivered']), queued: map['queued'] == true);
+  }
+
   /// 开始一次显式编辑会话。服务端不可用/旧版本不支持时调用方应容错。
   Future<EditSession> beginSession(String docId, {String? clientId}) async {
     final id = docId.trim();

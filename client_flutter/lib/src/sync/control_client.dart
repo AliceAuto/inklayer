@@ -21,6 +21,8 @@ class OpenDocumentRequest {
     required this.requestId,
     this.rect,
     this.source,
+    this.target,
+    this.intent,
   });
 
   final String docId;
@@ -34,10 +36,17 @@ class OpenDocumentRequest {
   final List<double>? rect;
   final String? source;
 
+  /// `null`/empty/local means this device; otherwise pc/android/ios/device-*.
+  final String? target;
+
+  /// `edit` or `view`.
+  final String? intent;
+
   static OpenDocumentRequest? tryParseUri(Uri uri) {
     final scheme = uri.scheme.toLowerCase();
+    final action = uri.host.toLowerCase();
     if ((scheme != 'vesselpdf' && scheme != 'inklayer') ||
-        uri.host.toLowerCase() != 'open') {
+        (action != 'open' && action != 'edit')) {
       return null;
     }
     final query = uri.queryParameters;
@@ -50,6 +59,8 @@ class OpenDocumentRequest {
       'page': page,
       'request_id': requestId,
       'source': query['source'] ?? 'deeplink',
+      'target': query['target'],
+      'intent': query['intent'] ?? (action == 'edit' ? 'edit' : 'view'),
     });
   }
 
@@ -70,6 +81,8 @@ class OpenDocumentRequest {
     }
     final pageIndex = page is int ? page : int.tryParse('$page');
     if (pageIndex == null || pageIndex < 1) return null;
+    final rawTarget = map['target'];
+    final rawIntent = map['intent'];
     final rawRect = map['rect'];
     List<double>? rect;
     if (rawRect is List && rawRect.length == 4) {
@@ -89,6 +102,8 @@ class OpenDocumentRequest {
       requestId: requestId is String ? requestId : '',
       rect: rect,
       source: map['source'] is String ? map['source'] as String : null,
+      target: rawTarget is String ? rawTarget : null,
+      intent: rawIntent is String ? rawIntent : null,
     );
   }
 }
