@@ -15,6 +15,23 @@
 - 系统菜单 / 拖放打开
 - 更多真实手写笔设备的延迟与掌压验收
 
+## [0.4.32] - 2026-12-13
+
+### Changed
+
+- 产品与 GitHub 仓库正式更名为 **Vessel PDF**（`AliceAuto/vessel-pdf`）。
+- Windows 安装包、开始菜单/桌面快捷方式、卸载项、Android/iOS 显示名、
+  Web/Tauri 标题统一为 Vessel PDF。
+- 发布资产改名为 `VesselPDF_<version>_x64-setup.exe` 与
+  `vessel-pdf-<version>-arm64.apk`。
+- 新增旧 InkLayer 安装目录的迁移清理，避免升级后出现两份程序。
+
+### Compatibility
+
+- `app.inklayer.flutter`、`inklayer.v1`、`inklayer://`、`/NM inklayer_v1_*`、
+  `/Info` 的 `InkLayerDocId`/`InkLayerRev`/`InkLayerSchema` 与 Rust crate 名保持不变，
+  以保证已烘焙 PDF、已有客户端和更新通道兼容。
+
 ## [0.4.31] - 2026-12-13
 
 ### Fixed
@@ -83,5 +100,6 @@
 - 机器可读协议契约与架构决策记录。
 - 坐标变换、笔迹几何、同步与烘焙测试基线。
 
-[Unreleased]: https://github.com/AliceAuto/inklayer/compare/v0.4.31...HEAD
-[0.4.31]: https://github.com/AliceAuto/inklayer/releases/tag/v0.4.31
+[Unreleased]: https://github.com/AliceAuto/vessel-pdf/compare/v0.4.32...HEAD
+[0.4.32]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.32
+[0.4.31]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.31

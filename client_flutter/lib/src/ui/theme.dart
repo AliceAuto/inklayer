@@ -58,7 +58,7 @@ IconData themeModeIcon(ThemeMode mode) {
   };
 }
 
-/// InkLayer 的 Material 3 深浅主题。
+/// Vessel PDF 的 Material 3 深浅主题。
 ///
 /// 深色背景贴近墨蓝 `#0B132B`，浅色使用暖白纸感；强调色为墨水蓝，
 /// 不使用默认紫色。字体保持系统默认，桌面端使用紧凑密度。

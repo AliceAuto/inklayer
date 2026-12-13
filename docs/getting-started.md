@@ -1,6 +1,6 @@
 # 快速开始
 
-本文从零启动一个 InkLayer 服务端，并用 Windows 或 Android 客户端写下第一条笔迹。
+本文从零启动一个 Vessel PDF 服务端，并用 Windows 或 Android 客户端写下第一条笔迹。
 整个过程不需要账号，也不需要把 PDF 上传到任何第三方。
 
 ## 1. 前置条件
@@ -17,8 +17,8 @@
 ## 2. 启动服务端
 
 ```bash
-git clone https://github.com/AliceAuto/inklayer.git
-cd inklayer
+git clone https://github.com/AliceAuto/vessel-pdf.git
+cd vessel-pdf
 cp .env.example .env
 ```
 
@@ -88,10 +88,10 @@ docker compose logs -f inklayer
 
 ## 4. 安装并连接客户端
 
-从 [Releases](https://github.com/AliceAuto/inklayer/releases/latest) 下载对应安装包：
+从 [Releases](https://github.com/AliceAuto/vessel-pdf/releases/latest) 下载对应安装包：
 
-- Windows：`InkLayer_0.4.31_x64-setup.exe`
-- Android：`inklayer-flutter-0.4.31-arm64.apk`
+- Windows：`VesselPDF_0.4.32_x64-setup.exe`
+- Android：`vessel-pdf-0.4.32-arm64.apk`
 
 安装后打开客户端，在连接页填写：
 

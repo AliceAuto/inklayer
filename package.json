@@ -1,8 +1,8 @@
 {
-  "name": "inklayer-monorepo",
+  "name": "vessel-pdf-monorepo",
   "private": true,
   "version": "0.1.0",
-  "description": "Local-first pressure-sensitive PDF ink & bi-directional linking platform",
+  "description": "Vessel PDF: local-first pressure-sensitive PDF handwriting and bidirectional linking platform",
   "license": "Apache-2.0",
   "packageManager": "pnpm@9.15.0",
   "engines": {

@@ -120,7 +120,7 @@ export default function App(): JSX.Element {
           toggle();
           break;
         case "about":
-          notify("InkLayer · 本地优先的 PDF 手写与双链");
+          notify("Vessel PDF · 本地优先的 PDF 手写与双链");
           break;
         default:
           break;
@@ -269,7 +269,7 @@ export default function App(): JSX.Element {
         </button>
         <div className="brand">
           <BrandMark size={20} />
-          <span className="brand-name">InkLayer</span>
+          <span className="brand-name">Vessel PDF</span>
         </div>
         <span className="spacer" />
         <button

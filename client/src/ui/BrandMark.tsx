@@ -1,4 +1,4 @@
-/** InkLayer brand mark: the app icon as inline SVG, with an optional ink draw-on. */
+/** Vessel PDF brand mark: the app icon as inline SVG, with an optional ink draw-on. */
 
 import { useId, type JSX } from "react";
 
@@ -69,7 +69,7 @@ export function BrandMark({ size = 20, animated = false, className }: BrandMarkP
       height={size}
       viewBox="0 0 64 64"
       role="img"
-      aria-label="InkLayer"
+      aria-label="Vessel PDF"
       focusable="false"
     >
       <defs>

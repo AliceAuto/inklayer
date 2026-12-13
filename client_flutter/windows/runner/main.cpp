@@ -11,7 +11,7 @@
 namespace {
 constexpr wchar_t kSingleInstanceMutex[] =
     L"Local\\InkLayerFlutterSingleInstance";
-constexpr wchar_t kWindowTitle[] = L"InkLayer";
+constexpr wchar_t kWindowTitle[] = L"Vessel PDF";
 constexpr wchar_t kWindowClass[] = L"FLUTTER_RUNNER_WIN32_WINDOW";
 constexpr ULONG_PTR kDeepLinkCopyDataId = 0x494C4B31;  // "ILK1"
 
@@ -87,7 +87,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   FlutterWindow window(project);
   Win32Window::Point origin(10, 10);
   Win32Window::Size size(1280, 720);
-  if (!window.Create(L"InkLayer", origin, size)) {
+  if (!window.Create(L"Vessel PDF", origin, size)) {
     return EXIT_FAILURE;
   }
   window.SetQuitOnClose(true);

@@ -1,6 +1,6 @@
 # inklayer-server
 
-Rust single-writer sync server for InkLayer.
+Rust single-writer sync server for Vessel PDF.
 
 Deployment, TLS and backup guidance: [../docs/self-hosting.md](../docs/self-hosting.md).
 Full environment reference: [../docs/configuration.md](../docs/configuration.md).

@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-InkLayer is licensed under the Apache License 2.0 (see [LICENSE](LICENSE)).
+Vessel PDF is licensed under the Apache License 2.0 (see [LICENSE](LICENSE)).
 It depends on third-party open-source packages; their licenses remain in effect.
 This file lists the main direct dependencies, not every transitive package.
 The authoritative dependency sets are:

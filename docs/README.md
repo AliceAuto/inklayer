@@ -1,4 +1,4 @@
-# InkLayer 文档
+# Vessel PDF 文档
 
 本目录面向使用者、部署者和贡献者。架构契约（Wire Protocol、坐标、CRDT schema、
 并发与故障恢复）仍在仓库根目录的 [ARCHITECTURE.md](../ARCHITECTURE.md)。

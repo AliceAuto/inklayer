@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        请先阅读 [ROADMAP.md](https://github.com/AliceAuto/inklayer/blob/main/ROADMAP.md)
+        请先阅读 [ROADMAP.md](https://github.com/AliceAuto/vessel-pdf/blob/main/ROADMAP.md)
         与现有 issue。大功能请重点说明问题与取舍，而不是只给实现方案。
 
   - type: textarea

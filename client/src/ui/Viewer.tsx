@@ -594,7 +594,7 @@ export function Viewer(props: ViewerProps): JSX.Element {
   }, [pageIndex, props.docId]);
 
   useEffect(() => {
-    document.title = manifest ? `${basename(manifest.path)} — InkLayer` : "InkLayer";
+    document.title = manifest ? `${basename(manifest.path)} — Vessel PDF` : "Vessel PDF";
   }, [manifest]);
 
   const pageCount = manifest?.page_count ?? 0;

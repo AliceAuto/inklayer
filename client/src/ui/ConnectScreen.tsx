@@ -63,7 +63,7 @@ export function ConnectScreen(props: ConnectScreenProps): JSX.Element {
         <div className="brand-lockup">
           <BrandMark size={44} animated />
           <div>
-            <h1>InkLayer</h1>
+            <h1>Vessel PDF</h1>
             <p>本地优先的 PDF 手写与双链</p>
           </div>
         </div>

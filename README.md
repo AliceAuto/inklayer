@@ -1,17 +1,22 @@
-# InkLayer（Vessel PDF）
+# Vessel PDF
 
 **Local-first、可自部署、跨端压感 PDF 手写与双链平台。**
 PDF 始终留在你的磁盘上；手写笔迹由服务端以增量保存的方式烘焙成原生 PDF 注释，
 Obsidian（PDF.js）、Acrobat、Preview 无需插件即可查看带笔锋的批注。
 
-[![verify](https://github.com/AliceAuto/inklayer/actions/workflows/verify.yml/badge.svg?branch=main)](https://github.com/AliceAuto/inklayer/actions/workflows/verify.yml)
+[![verify](https://github.com/AliceAuto/vessel-pdf/actions/workflows/verify.yml/badge.svg?branch=main)](https://github.com/AliceAuto/vessel-pdf/actions/workflows/verify.yml)
 [![license](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-[![release](https://img.shields.io/github/v/release/AliceAuto/inklayer?display_name=tag&sort=semver)](https://github.com/AliceAuto/inklayer/releases/latest)
+[![release](https://img.shields.io/github/v/release/AliceAuto/vessel-pdf?display_name=tag&sort=semver)](https://github.com/AliceAuto/vessel-pdf/releases/latest)
 ![platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Android-informational)
 
-> InkLayer is an open-source, self-hostable, local-first PDF handwriting and
+> Vessel PDF is an open-source, self-hostable, local-first PDF handwriting and
 > bidirectional-linking platform. Your PDFs never leave your disk, and every
 > stroke is baked into native PDF annotations that any reader can display.
+
+> **命名说明**：产品名是 **Vessel PDF**。为兼容已经烘焙的 PDF、既有客户端、
+> Android applicationId、深链和更新通道，内部仍保留历史 `inklayer` 前缀：
+> `/NM inklayer_v1_*`、`InkLayerDocId`/`InkLayerRev`、`inklayer.v1`、
+> `inklayer://`、`app.inklayer.flutter` 与 Rust crate 名。它们不是用户可见品牌。
 
 ---
 
@@ -77,8 +82,8 @@ flowchart LR
 ### 1. Docker 启动服务端（推荐）
 
 ```bash
-git clone https://github.com/AliceAuto/inklayer.git
-cd inklayer
+git clone https://github.com/AliceAuto/vessel-pdf.git
+cd vessel-pdf
 cp .env.example .env
 
 # 生成一个强 token，填入 .env 的 INKLAYER_TOKEN
@@ -98,10 +103,10 @@ curl http://127.0.0.1:7801/api/v1/health
 
 ### 2. 安装客户端
 
-从 [Releases](https://github.com/AliceAuto/inklayer/releases/latest) 下载：
+从 [Releases](https://github.com/AliceAuto/vessel-pdf/releases/latest) 下载：
 
-- **Windows**：`InkLayer_<version>_x64-setup.exe`
-- **Android**：`inklayer-flutter-<version>-arm64.apk`（arm64 真机）
+- **Windows**：`VesselPDF_<version>_x64-setup.exe`
+- **Android**：`vessel-pdf-<version>-arm64.apk`（arm64 真机）
 
 打开客户端 → 填写服务端地址（如 `http://192.168.1.10:7801`）与 token →
 选择 PDF → 开始书写。
@@ -178,7 +183,7 @@ CI 在 [.github/workflows/verify.yml](.github/workflows/verify.yml) 中执行同
 
 ## 状态
 
-当前 **MVP 0.4.31**：Flutter 客户端已覆盖连接、文档库、PDF 瓦片、压感书写、
+当前 **MVP 0.4.32**：Flutter 客户端已覆盖连接、文档库、PDF 瓦片、压感书写、
 橡皮/撤销、文本、CRDT 同步、跨设备按页打开、端侧预测自校准与自托管更新。
 
 已知限制：

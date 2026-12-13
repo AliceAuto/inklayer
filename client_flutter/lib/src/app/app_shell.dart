@@ -386,7 +386,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'InkLayer',
+      title: 'Vessel PDF',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.light,
       darkTheme: AppTheme.dark,
@@ -551,7 +551,7 @@ class _UpdateBanner extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Text(
-                    'InkLayer v${info.version} 可用',
+                    'Vessel PDF v${info.version} 可用',
                     style: theme.textTheme.labelMedium?.copyWith(
                       color: scheme.onPrimaryContainer,
                       fontWeight: FontWeight.w700,
@@ -681,7 +681,7 @@ class _TopBar extends StatelessWidget {
           ),
           const SizedBox(width: 8),
           Text(
-            'InkLayer',
+            'Vessel PDF',
             style: theme.textTheme.bodyMedium?.copyWith(
               fontWeight: FontWeight.w700,
               letterSpacing: -0.2,
@@ -987,7 +987,7 @@ class _BootScreen extends StatelessWidget {
             ),
             const SizedBox(height: 16),
             Text(
-              'InkLayer',
+              'Vessel PDF',
               style: theme.textTheme.titleMedium?.copyWith(letterSpacing: -0.2),
             ),
             const SizedBox(height: 14),

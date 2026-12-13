@@ -78,8 +78,8 @@ Flutter 客户端支持两个 `--dart-define`，仅用于开发/联调：
 releases/
 ├── latest.json              # Tauri / Web 通道
 ├── latest-flutter.json      # Flutter 通道
-├── InkLayer_<v>_x64-setup.exe
-└── inklayer-flutter-<v>-arm64.apk
+├── VesselPDF_<v>_x64-setup.exe
+└── vessel-pdf-<v>-arm64.apk
 ```
 
 详见 [self-hosting.md](self-hosting.md#客户端更新通道)。

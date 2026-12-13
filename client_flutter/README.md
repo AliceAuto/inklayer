@@ -1,4 +1,4 @@
-# InkLayer Flutter Client
+# Vessel PDF Flutter Client
 
 原生 Flutter + Rust 客户端，不使用 WebView。负责 PDF 瓦片、手势、压感笔迹、
 文本、预测渲染与服务端同步；CRDT 通过 `flutter_rust_bridge` 调用共享的

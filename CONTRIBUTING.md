@@ -1,6 +1,6 @@
-# Contributing to InkLayer
+# Contributing to Vessel PDF
 
-感谢你愿意参与。InkLayer 是一个 local-first 的 PDF 手写与同步项目，改动会直接影响
+感谢你愿意参与。Vessel PDF 是一个 local-first 的 PDF 手写与同步项目，改动会直接影响
 用户磁盘上的文件，因此我们优先保证**数据完整性、协议兼容性和可复现验证**。
 
 ## 开始之前
@@ -21,8 +21,8 @@
 | Android | SDK 36、NDK 27、JDK 17 |
 
 ```bash
-git clone https://github.com/AliceAuto/inklayer.git
-cd inklayer
+git clone https://github.com/AliceAuto/vessel-pdf.git
+cd vessel-pdf
 
 cargo test --workspace
 cd client_flutter

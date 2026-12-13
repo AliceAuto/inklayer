@@ -1,6 +1,6 @@
 # 自托管
 
-InkLayer 的目标是“一台自己的小服务器 + 自己的 PDF”。本文覆盖正式部署时的
+Vessel PDF 的目标是“一台自己的小服务器 + 自己的 PDF”。本文覆盖正式部署时的
 TLS、pdfium、备份、升级和更新通道。
 
 ## 部署拓扑
@@ -104,7 +104,7 @@ curl -s http://127.0.0.1:7801/api/v1/health
 
 ```bash
 # Flutter 通道（Windows 安装包 + Android APK）
-node scripts/publish-flutter-release.mjs 0.4.31 --notes "..."
+node scripts/publish-flutter-release.mjs 0.4.32 --notes "..."
 
 # Tauri / Web 通道
 node scripts/publish-release.mjs 0.2.1 --notes "..."
@@ -120,12 +120,12 @@ INKLAYER_RELEASES_DIR=/srv/inklayer/releases
 客户端在启动、每 2 分钟、回到前台以及收到推送时检查更新。
 
 也可以不使用自托管通道，直接从
-[GitHub Releases](https://github.com/AliceAuto/inklayer/releases) 下载。
+[GitHub Releases](https://github.com/AliceAuto/vessel-pdf/releases) 下载。
 两条通道互不影响。
 
 ## 反向代理认证（可选）
 
-InkLayer 自身只校验 Bearer Token。如果服务暴露在公网，建议在反代再加一层：
+Vessel PDF 自身只校验 Bearer Token。如果服务暴露在公网，建议在反代再加一层：
 
 - 仅允许 VPN / Tailscale / WireGuard 网段；
 - 或在 Caddy 前加 Basic Auth / OAuth；

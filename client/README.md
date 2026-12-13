@@ -1,4 +1,4 @@
-# InkLayer Tauri / Web Client
+# Vessel PDF Tauri / Web Client
 
 TypeScript + React + yjs 的 WebView 客户端，保留为 Flutter 原生客户端的回退实现，
 同时用于协议对照与浏览器访问。

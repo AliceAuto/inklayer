@@ -1,6 +1,6 @@
-# InkLayer — 架构契约（Phase 1）
+# Vessel PDF — 架构契约（Phase 1）
 
-> **产品代号**：InkLayer / `inklayer://`
+> **产品代号**：Vessel PDF / `inklayer://`
 > **仓库名**：Vessel PDF
 > **文档状态**：Frozen for Phase 2/3/4 implementation
 > **协议版本**：`inklayer.v1`（Wire `IK` v1，CRDT schema v1，Appearance `inklayer_v1_*`）
@@ -185,7 +185,7 @@
 
 字面规则 `doc_id = BLAKE3(head64K ‖ tail64K ‖ size)` 在**每次增量写入后都会变化**（tail 与 size 都变了）。若直接照抄，双链会在第一次烘焙后断链。因此实现采用**锚定 + 内嵌**两段式：
 
-1. **首次索引**（文件未被 InkLayer 写过）：`baseline_hash = BLAKE3(head64K ‖ tail64K ‖ size)`，`head64K = 文件前 min(65536,size) 字节`，`tail64K = 后 min(65536,size)` 字节（`size < 128 KiB` 时两段重叠，按顺序拼接，不去重）。该值即 `doc_id`，写入 SQLite，并立即（或首次烘焙时）以 `/Info /InkLayerDocId` 的形式**内嵌进 PDF**。
+1. **首次索引**（文件未被 Vessel PDF 写过）：`baseline_hash = BLAKE3(head64K ‖ tail64K ‖ size)`，`head64K = 文件前 min(65536,size) 字节`，`tail64K = 后 min(65536,size)` 字节（`size < 128 KiB` 时两段重叠，按顺序拼接，不去重）。该值即 `doc_id`，写入 SQLite，并立即（或首次烘焙时）以 `/Info /InkLayerDocId` 的形式**内嵌进 PDF**。
 2. **之后**：读取文件时优先解析 `/Info /InkLayerDocId`（hex 64）；命中则 `doc_id` 直接恢复，无需重算哈希。
 3. **身份解析顺序**（`doc_index.rs::resolve_identity`）：
    1. 解析 `/Info /InkLayerDocId`；
@@ -639,7 +639,7 @@ to_update = Desired ∩ Ledger 但 bbox/page 变化   (仅几何漂移，v1 罕�
                为每个 to_remove:
                   a. 从页 /Annots 移除对应 ref；如 /Annots 为间接数组，重写该数组对象
                   b. 不删除旧 annot 对象（成为孤儿，合法；由 compaction 回收）
-               重写受影响 page 对象（同对象号，新偏移）与 /Info（更新 InkLayerRev）
+               重写受影响 page 对象（同对象号，新偏移）与 /Info（更新 Vessel PDFRev）
 7.  append    = 原文件字节保持不变，从 EOF 追加:
                   "<obj> <gen> obj\n<serialized object>\nendobj\n" × K
                   XRef Stream 风格:

@@ -8,7 +8,7 @@
 
 ## 决策
 
-1. `doc_id` 在**文件首次被 InkLayer 索引**时计算一次（基线哈希），此后视为不可变。
+1. `doc_id` 在**文件首次被 Vessel PDF 索引**时计算一次（基线哈希），此后视为不可变。
 2. 首次烘焙时把 `doc_id` 写入 PDF `/Info /InkLayerDocId (hex)`；后续任何时刻优先从文件内读取。
 3. 身份解析顺序：内嵌标记 → 路径/inode 映射 → `doc_baselines` 内容哈希 → 新文档。
 4. `current_hash`（每次写入后重算）只用于变更检测，**永不作为身份**。

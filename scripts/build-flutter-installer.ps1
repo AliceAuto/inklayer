@@ -1,7 +1,7 @@
 param(
-  [string]$Version = "0.3.0",
+  [string]$Version = "0.4.32",
   [string]$ReleaseDir = "$PSScriptRoot\..\client_flutter\build\windows\x64\runner\Release",
-  [string]$StageDir = "$env:TEMP\InkLayerInstaller",
+  [string]$StageDir = "$env:TEMP\VesselPDFInstaller",
   [string]$Nsis = "$env:LOCALAPPDATA\tauri\NSIS-3.13\makensis.exe"
 )
 
@@ -25,11 +25,11 @@ New-Item -ItemType Directory -Path (Join-Path $StageDir "stage") -Force | Out-Nu
 Copy-Item (Join-Path $ReleaseDir "*") (Join-Path $StageDir "stage") -Recurse -Force
 Copy-Item $icon (Join-Path $StageDir "app.ico") -Force
 
-$out = Join-Path $StageDir "InkLayer_${Version}_x64-setup.exe"
+$out = Join-Path $StageDir "VesselPDF_${Version}_x64-setup.exe"
 & $Nsis /V2 "/DAPP_VERSION=$Version" "/DSOURCE_DIR=$(Join-Path $StageDir 'stage')" "/DOUT_FILE=$out" "/DICON_FILE=$(Join-Path $StageDir 'app.ico')" $script
 if ($LASTEXITCODE -ne 0) { throw "makensis failed with exit code $LASTEXITCODE" }
 
 New-Item -ItemType Directory -Path $artifactDir -Force | Out-Null
-$target = Join-Path $artifactDir "InkLayer_${Version}_x64-setup.exe"
+$target = Join-Path $artifactDir "VesselPDF_${Version}_x64-setup.exe"
 Copy-Item $out $target -Force
 Write-Host "Installer: $target"

@@ -1,6 +1,6 @@
 {
-  "name": "InkLayer — local-first PDF ink",
-  "short_name": "InkLayer",
+  "name": "Vessel PDF — local-first PDF ink",
+  "short_name": "Vessel PDF",
   "description": "Pressure-sensitive PDF handwriting with native annotations and self-hosted sync.",
   "start_url": "/",
   "scope": "/",

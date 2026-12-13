@@ -84,7 +84,7 @@ curl -s http://127.0.0.1:7801/api/v1/health | jq .render_available
 
 | 错误 | 处理 |
 | --- | --- |
-| `LNK1104: cannot open file ...exe` | 先关闭正在运行的 InkLayer，再重新构建 |
+| `LNK1104: cannot open file ...exe` | 先关闭正在运行的 Vessel PDF，再重新构建 |
 | 找不到 Visual Studio | 安装 Desktop development with C++ 与 Windows SDK |
 | Flutter 插件 symlink 失败 | 开启 Windows Developer Mode |
 
@@ -114,7 +114,7 @@ curl -s http://127.0.0.1:7801/api/v1/health | jq .render_available
 
 开 issue 时请附：
 
-- InkLayer 版本、平台、客户端类型；
+- Vessel PDF 版本、平台、客户端类型；
 - 服务端版本（`/api/v1/health`）；
 - 脱敏后的日志；
 - 复现步骤与是否使用 pdfium / 反代。

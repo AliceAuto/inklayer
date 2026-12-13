@@ -42,14 +42,14 @@ const sources = [
   {
     platform: "windows-x64",
     kind: "installer",
-    source: newest(/^InkLayer_.*_x64-setup\.exe$/i),
-    name: `InkLayer_${version}_x64-setup.exe`,
+    source: newest(/^VesselPDF_.*_x64-setup\.exe$/i),
+    name: `VesselPDF_${version}_x64-setup.exe`,
   },
   {
     platform: "android-arm64",
     kind: "apk",
-    source: newest(/^inklayer-flutter-.*-arm64\.apk$/i),
-    name: `inklayer-flutter-${version}-arm64.apk`,
+    source: newest(/^vessel-pdf-.*-arm64\.apk$/i),
+    name: `vessel-pdf-${version}-arm64.apk`,
   },
 ];
 

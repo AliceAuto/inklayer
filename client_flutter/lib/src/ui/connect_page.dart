@@ -244,7 +244,7 @@ class _ConnectPageState extends State<ConnectPage> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'InkLayer',
+                      'Vessel PDF',
                       style: textTheme.titleLarge?.copyWith(
                         fontSize: 22,
                         letterSpacing: -0.4,
@@ -266,7 +266,7 @@ class _ConnectPageState extends State<ConnectPage> {
           Text('连接服务器', style: textTheme.titleMedium),
           const SizedBox(height: 4),
           Text(
-            '输入 InkLayer 服务端的地址与访问令牌。',
+            '输入 Vessel PDF 服务端的地址与访问令牌。',
             style: textTheme.bodySmall?.copyWith(
               color: scheme.onSurfaceVariant,
               height: 1.45,
