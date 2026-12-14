@@ -189,10 +189,11 @@ pub async fn import(
     let target = managed.join(format!("{}.pdf", inspected.doc_id));
     let existing = doc_index::get_doc(&state.pool, &inspected.doc_id).await?;
     let replace = query.replace.unwrap_or(0) != 0;
-    if existing.is_some() && !replace {
-        let _ = tokio::fs::remove_file(&temp).await;
-        let row = existing.expect("checked above");
-        return Ok(Json(doc_detail(&row)));
+    if let Some(row) = existing {
+        if !replace {
+            let _ = tokio::fs::remove_file(&temp).await;
+            return Ok(Json(doc_detail(&row)));
+        }
     }
     if target.exists() {
         tokio::fs::remove_file(&target)
