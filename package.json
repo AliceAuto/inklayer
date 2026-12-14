@@ -20,7 +20,10 @@
     "build:desktop": "npm --prefix client run build && cargo build --release --manifest-path client/src-tauri/Cargo.toml",
     "verify": "node scripts/verify.mjs",
     "verify:fast": "node scripts/verify.mjs --fast",
-    "check:version": "node scripts/check-version.mjs"
+    "check:version": "node scripts/check-version.mjs",
+    "backup": "node scripts/backup.mjs",
+    "backup:verify": "node scripts/backup-verify.mjs",
+    "link:edit": "node scripts/create-edit-link.mjs"
   },
   "devDependencies": {
     "typescript": "5.7.2"

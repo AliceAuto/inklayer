@@ -8,6 +8,12 @@
 
 ## [Unreleased]
 
+### Added
+
+- 短时效 `/edit` 签名链接与 `scripts/create-edit-link.mjs`：没有本地客户端也能从浏览器触发远程编辑。
+- `scripts/backup.mjs` / `backup-verify.mjs` 与备份恢复文档。
+- CI 增加 Windows release 构建与 Android arm64 debug APK 构建。
+
 ### Planned
 
 - iOS 实机编译与签名验证
