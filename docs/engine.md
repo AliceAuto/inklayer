@@ -6,6 +6,10 @@ Vessel PDF 的核心是一个 **local-first 的 PDF 手写与批注引擎**，�
 
 ## 架构图
 
+![Vessel PDF 端、服务端与资源绑定](assets/architecture-clients.png)
+
+上图按三个平面画出每个接入端；Mermaid 版本如下，便于在支持 Mermaid 的渲染器里缩放查看。
+
 ```mermaid
 flowchart LR
   subgraph HOST["宿主 / 共享存储"]
