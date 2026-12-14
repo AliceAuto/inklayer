@@ -35,4 +35,22 @@ void main() {
     ink.replaceSnapshot(const <Stroke>[], const <TextAnnotation>[]);
     expect(ink.committedRevision.value, revision + 1);
   });
+
+  test('active outline path is reused until a new sample arrives', () {
+    final active = ActiveInk(
+      id: 'stroke',
+      tool: Tool.pen,
+      color: 0x111827ff,
+      width: 2.2,
+      startedAt: 0,
+    );
+    active.addPoint(const InkPoint(x: 1, y: 1, pressure: 0.5, t: 0));
+    active.addPoint(const InkPoint(x: 4, y: 4, pressure: 0.5, t: 8));
+
+    final first = active.buildPath();
+    expect(identical(active.buildPath(), first), isTrue);
+
+    active.addPoint(const InkPoint(x: 8, y: 6, pressure: 0.5, t: 16));
+    expect(identical(active.buildPath(), first), isFalse);
+  });
 }

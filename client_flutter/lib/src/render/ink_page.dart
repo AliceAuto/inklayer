@@ -26,6 +26,8 @@ class ActiveInk {
   final int startedAt;
   final List<InkPoint> points = <InkPoint>[];
   final LiveOutline outline;
+  ui.Path? _cachedPath;
+  int _cachedPointCount = -1;
 
   bool get isEmpty => points.isEmpty;
 
@@ -39,13 +41,25 @@ class ActiveInk {
     for (final point in points) {
       outline.push(point);
     }
+    _cachedPath = null;
+    _cachedPointCount = -1;
   }
 
-  /// Incremental outline path; only the tail is re-tangented when a sample
-  /// arrives, so a long stroke does not rebuild its polygon every frame.
+  /// Build the live outline once per sample. Prediction frames repaint the
+  /// overlay without adding points, so caching by point count avoids rebuilding
+  /// an O(n) path every display frame.
   ui.Path buildPath() {
+    final cached = _cachedPath;
+    if (cached != null && _cachedPointCount == points.length) return cached;
+    final polygon = outline.polygon();
     final path = ui.Path();
-    outline.trace(_PathSink(path));
+    if (polygon.isNotEmpty) {
+      path.addPolygon(<ui.Offset>[
+        for (final point in polygon) ui.Offset(point.x, point.y),
+      ], true);
+    }
+    _cachedPath = path;
+    _cachedPointCount = points.length;
     return path;
   }
 }
@@ -74,24 +88,6 @@ class PredictedInk {
   /// Kalman confidence 0..1; uncertain tails fade instead of claiming a
   /// precise future position.
   final double confidence;
-}
-
-class _PathSink implements PathSink {
-  _PathSink(this.path);
-
-  final ui.Path path;
-
-  @override
-  void beginPath() {}
-
-  @override
-  void moveTo(double x, double y) => path.moveTo(x, y);
-
-  @override
-  void lineTo(double x, double y) => path.lineTo(x, y);
-
-  @override
-  void closePath() => path.close();
 }
 
 class _InkChunk {

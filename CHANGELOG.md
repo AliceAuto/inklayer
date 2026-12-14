@@ -21,6 +21,15 @@
 - 系统菜单 / 拖放打开
 - 更多真实手写笔设备的延迟与掌压验收
 
+## [0.4.47] - 2026-12-14
+
+### Performance
+
+- 空笔预测帧不再重建整条活动笔迹的 O(n) 轮廓路径：`ActiveInk` 按采样点数缓存 `ui.Path`，
+  预测帧只重绘缓存路径。
+- 活动笔迹路径改用 `Path.addPolygon` 批量提交，减少逐点 `lineTo` 的 native 调用。
+- 新增活动路径缓存测试。
+
 ## [0.4.46] - 2026-12-14
 
 ### Added
@@ -256,7 +265,8 @@
 - 机器可读协议契约与架构决策记录。
 - 坐标变换、笔迹几何、同步与烘焙测试基线。
 
-[Unreleased]: https://github.com/AliceAuto/vessel-pdf/compare/v0.4.46...HEAD
+[Unreleased]: https://github.com/AliceAuto/vessel-pdf/compare/v0.4.47...HEAD
+[0.4.47]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.47
 [0.4.46]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.46
 [0.4.45]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.45
 [0.4.44]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.44
