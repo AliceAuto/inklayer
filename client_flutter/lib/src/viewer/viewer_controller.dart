@@ -202,6 +202,7 @@ class ViewerController extends ChangeNotifier {
   final bool readOnly;
 
   final InkPageModel ink = InkPageModel();
+  final ValueNotifier<int> viewportRevision = ValueNotifier<int>(0);
   final BrushSettings brushes = BrushSettings();
   final List<UndoEntry> _undoStack = <UndoEntry>[];
 
@@ -849,6 +850,7 @@ class ViewerController extends ChangeNotifier {
       _firstLayout = false;
       fitPage();
     } else {
+      viewportRevision.value += 1;
       notifyListeners();
     }
   }
@@ -890,6 +892,7 @@ class ViewerController extends ChangeNotifier {
   void _setViewport(Viewport viewport) {
     transformer.setViewport(viewport);
     _zoom = transformer.scale;
+    viewportRevision.value += 1;
     notifyListeners();
   }
 
@@ -919,6 +922,7 @@ class ViewerController extends ChangeNotifier {
     final panY = (_canvasHeight - display.height * scale) / 2;
     transformer.setViewport(Viewport(scale: scale, panX: panX, panY: panY));
     _zoom = transformer.scale;
+    viewportRevision.value += 1;
   }
 
   void setTool(ViewerTool tool) {
@@ -2176,6 +2180,7 @@ class ViewerController extends ChangeNotifier {
       // an external save; let the cache trim itself instead.
       await _refreshSnapshot();
       if (geometryChanged) fitPage();
+      viewportRevision.value += 1;
       notifyListeners();
     } catch (error) {
       _error = '刷新 PDF 失败：$error';
@@ -2284,6 +2289,7 @@ class ViewerController extends ChangeNotifier {
     _tileSource?.revision.removeListener(_onTilesChanged);
     unawaited(_sync?.dispose());
     _tileSource?.dispose();
+    viewportRevision.dispose();
     ink.dispose();
     super.dispose();
   }

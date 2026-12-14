@@ -86,7 +86,7 @@ class PdfBasePainter extends CustomPainter {
     final matrix = transformer.canonicalMatrix();
     canvas.save();
     canvas.transform(_affineMatrix(matrix));
-    canvas.drawPicture(ink.strokePicture);
+    ink.drawCommitted(canvas);
     canvas.restore();
 
     _drawTexts(canvas, transformer.scale);

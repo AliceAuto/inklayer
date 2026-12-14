@@ -39,7 +39,7 @@ class _InkCanvasViewState extends State<InkCanvasView> {
                 ink: controller.ink,
                 devicePixelRatio: dpr,
                 repaint: Listenable.merge(<Listenable>[
-                  controller,
+                  controller.viewportRevision,
                   controller.ink.committedRevision,
                   tileSource.revision,
                 ]),

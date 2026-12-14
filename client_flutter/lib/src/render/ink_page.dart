@@ -1,6 +1,7 @@
 /// In-memory view of one page's CRDT ink plus transient local/remote strokes.
 library;
 
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
@@ -93,6 +94,18 @@ class _PathSink implements PathSink {
   void closePath() => path.close();
 }
 
+class _InkChunk {
+  _InkChunk(this.strokes);
+
+  final List<Stroke> strokes;
+  ui.Picture? picture;
+
+  void dispose() {
+    picture?.dispose();
+    picture = null;
+  }
+}
+
 /// Snapshot-backed page model. All coordinates are canonical PDF points.
 class InkPageModel extends ChangeNotifier {
   List<Stroke> _strokes = const <Stroke>[];
@@ -102,8 +115,9 @@ class InkPageModel extends ChangeNotifier {
   ActiveInk? _active;
   PredictedInk? _prediction;
   final Map<String, Stroke> _remoteLive = <String, Stroke>{};
-  ui.Picture? _strokePicture;
-  bool _strokePictureDirty = true;
+  final List<_InkChunk> _chunks = <_InkChunk>[];
+  bool _chunksValid = true;
+  static const int _chunkStrokes = 48;
 
   /// Bumped only when committed strokes/texts change. The PDF base layer
   /// listens to this instead of the active-stroke notifier, so writing a long
@@ -129,20 +143,47 @@ class InkPageModel extends ChangeNotifier {
       return;
     }
     _hiddenIds = Set<String>.unmodifiable(ids);
-    _invalidateStrokePicture();
+    _invalidateChunks();
     notifyListeners();
   }
 
-  /// All committed ink recorded once in canonical space. Pan/zoom and active
-  /// pen samples never rebuild this picture.
-  ui.Picture get strokePicture {
-    final cached = _strokePicture;
-    if (!_strokePictureDirty && cached != null) return cached;
-    cached?.dispose();
+  /// Draw committed ink as a small number of cached pictures. Appending a
+  /// stroke only re-records the last chunk instead of the whole page.
+  void drawCommitted(ui.Canvas canvas) {
+    _ensureChunks();
+    for (final chunk in _chunks) {
+      final picture = chunk.picture;
+      if (picture != null) canvas.drawPicture(picture);
+    }
+  }
+
+  void _ensureChunks() {
+    if (_chunksValid) return;
+    for (final chunk in _chunks) {
+      chunk.dispose();
+    }
+    _chunks.clear();
+    var index = 0;
+    while (index < _strokes.length) {
+      final end = math.min(index + _chunkStrokes, _strokes.length);
+      final slice = <Stroke>[
+        for (var cursor = index; cursor < end; cursor += 1)
+          if (!_hiddenIds.contains(_strokes[cursor].id)) _strokes[cursor],
+      ];
+      if (slice.isNotEmpty) {
+        final chunk = _InkChunk(slice);
+        chunk.picture = _recordChunk(slice);
+        _chunks.add(chunk);
+      }
+      index = end;
+    }
+    _chunksValid = true;
+  }
+
+  ui.Picture _recordChunk(List<Stroke> strokes) {
     final recorder = ui.PictureRecorder();
     final canvas = ui.Canvas(recorder);
-    for (final stroke in _strokes) {
-      if (_hiddenIds.contains(stroke.id)) continue;
+    for (final stroke in strokes) {
       canvas.drawPath(
         pathFor(stroke),
         ui.Paint()
@@ -151,16 +192,15 @@ class InkPageModel extends ChangeNotifier {
           ..color = colorFromRgba(stroke.color, stroke.tool.alpha),
       );
     }
-    final picture = recorder.endRecording();
-    _strokePicture = picture;
-    _strokePictureDirty = false;
-    return picture;
+    return recorder.endRecording();
   }
 
-  void _invalidateStrokePicture() {
-    _strokePicture?.dispose();
-    _strokePicture = null;
-    _strokePictureDirty = true;
+  void _invalidateChunks() {
+    for (final chunk in _chunks) {
+      chunk.dispose();
+    }
+    _chunks.clear();
+    _chunksValid = false;
     committedRevision.value += 1;
   }
 
@@ -169,14 +209,28 @@ class InkPageModel extends ChangeNotifier {
     _texts = List<TextAnnotation>.unmodifiable(texts);
     _hiddenIds = const <String>{};
     _pathCache.clear();
-    _invalidateStrokePicture();
+    _invalidateChunks();
     notifyListeners();
   }
 
   void addStroke(Stroke stroke) {
     _strokes = List<Stroke>.unmodifiable(<Stroke>[..._strokes, stroke]);
     _pathCache.remove(stroke.id);
-    _invalidateStrokePicture();
+    if (_chunksValid && _hiddenIds.isEmpty) {
+      final last = _chunks.isEmpty ? null : _chunks.last;
+      if (last != null && last.strokes.length < _chunkStrokes) {
+        last.strokes.add(stroke);
+        last.picture?.dispose();
+        last.picture = _recordChunk(last.strokes);
+      } else {
+        final chunk = _InkChunk(<Stroke>[stroke]);
+        chunk.picture = _recordChunk(chunk.strokes);
+        _chunks.add(chunk);
+      }
+      committedRevision.value += 1;
+    } else {
+      _invalidateChunks();
+    }
     notifyListeners();
   }
 
@@ -196,7 +250,7 @@ class InkPageModel extends ChangeNotifier {
     for (final id in ids) {
       _pathCache.remove(id);
     }
-    _invalidateStrokePicture();
+    _invalidateChunks();
     notifyListeners();
   }
 
@@ -244,7 +298,10 @@ class InkPageModel extends ChangeNotifier {
 
   @override
   void dispose() {
-    _invalidateStrokePicture();
+    for (final chunk in _chunks) {
+      chunk.dispose();
+    }
+    _chunks.clear();
     committedRevision.dispose();
     super.dispose();
   }
