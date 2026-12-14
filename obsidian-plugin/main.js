@@ -557,24 +557,36 @@ class VesselPdfSyncPlugin extends Plugin {
   }
 
   async resolveTarget(pdf) {
-    const path = this.absolutePath(pdf.file);
     const base = trimUrl(this.settings.serverUrl);
-    const url = `${base}/api/v1/docs/by-path?path=${encodeURIComponent(path)}`;
+    const binding = this.bindingFor(pdf.file);
+    let docId = binding && binding.docId;
+    if (!docId) {
+      const absolute = this.absolutePath(pdf.file);
+      const lookup = await requestUrl({
+        url: `${base}/api/v1/docs/by-path?path=${encodeURIComponent(absolute)}`,
+        method: "GET",
+        headers: { Authorization: `Bearer ${this.settings.token}` },
+        throw: false,
+      });
+      if (lookup.status !== 200) {
+        throw new Error(`Vessel PDF 未索引该 PDF (${lookup.status})`);
+      }
+      docId = lookup.json.doc_id;
+    }
     const response = await requestUrl({
-      url,
+      url: `${base}/api/v1/docs/${encodeURIComponent(docId)}`,
       method: "GET",
       headers: { Authorization: `Bearer ${this.settings.token}` },
       throw: false,
     });
     if (response.status !== 200) {
-      throw new Error(`Vessel PDF 未索引该 PDF (${response.status})`);
+      throw new Error(`Vessel PDF 读取文档失败 (${response.status})`);
     }
     const doc = response.json;
     return {
       leaf: pdf.leaf,
       view: pdf.view,
       file: pdf.file,
-      path,
       docId: doc.doc_id,
       lastRev: null,
     };
