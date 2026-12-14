@@ -7,6 +7,7 @@ pub mod control;
 pub mod crdt;
 pub mod doc_index;
 pub mod error;
+pub mod link_signing;
 pub mod pdf;
 pub mod pdf_baker;
 pub mod render_pool;

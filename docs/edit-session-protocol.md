@@ -2,7 +2,7 @@
 
 > 状态：**HTTP 部分已实现，完整 Wire/控制面仍在设计**。
 > 当前已有 `POST /api/v1/docs/{id}/sessions`、heartbeat、`end?flush=1`；
-> 控制请求状态查询、`/edit` 签名链接与快照缺失导入仍未实现。
+> 快照缺失导入仍未实现；控制请求状态与 `/edit` 签名链接已落地。
 
 ## 1. 为什么要单独做编辑会话
 
@@ -302,12 +302,31 @@ OneNote 的链接模型可以借鉴：本地用 `onenote://`，云端用 HTTPS�
 
 ### 远程编辑链接的认证
 
-`GET /edit` 会触发控制面请求，不能只靠一个可猜测的 `doc_id`。建议：
+`GET /edit` 会触发控制面请求，不能只靠一个可猜测的 `doc_id`。当前实现：
 
-- 由服务端生成短时效的 HMAC 签名参数（`action=edit`、`doc_id`、`page`、`target`、`exp`）；
-- 或要求浏览器已登录/持有服务端会话；
-- 不把长期 `INKLAYER_TOKEN` 直接放进分享链接；
-- `/edit` 返回 `request_id` 和状态查询地址，和 `POST /api/v1/control/open` 共用队列。
+```http
+POST /api/v1/control/links
+{ "doc_id": "...", "page": 3, "target": "android", "intent": "edit", "ttl_seconds": 3600 }
+```
+
+返回：
+
+```json
+{ "path": "/edit?doc=...&page=3&target=android&intent=edit&exp=...&sig=...", "expires_at": 176... }
+```
+
+- 签名由本机 `INKLAYER_TOKEN` 派生，绑定 `doc/page/target/intent/exp`；
+- 默认 1 小时，最长 24 小时；
+- 链接只触发控制面，不包含 PDF 内容，也不包含 token；
+- 点击者不需要安装客户端；服务端直接投递到目标设备；
+- 轮换 token 会让所有未过期链接失效。
+
+生成链接：
+
+```bash
+INKLAYER_TOKEN=<token> node scripts/create-edit-link.mjs   --doc <64hex> --page 3 --target android --intent edit
+# https://<server>/edit?...&sig=...
+```
 
 ### 当前实现状态
 
@@ -315,7 +334,7 @@ OneNote 的链接模型可以借鉴：本地用 `onenote://`，云端用 HTTPS�
 - 已实现 `GET /open` landing（尝试唤起客户端并提供下载 fallback）；
 - 已实现控制请求状态：`GET /api/v1/control/requests/{id}` 与目标端
   `POST /api/v1/control/requests/{id}/status`；
-- 已实现 `intent=view` 只读模式与重复链接去重；还没有 `/edit` 签名链接。
+- 已实现 `intent=view` 只读模式、重复链接去重与 `/edit` 短签名链接。
 
 这三项是下一阶段的集成工作，不应塞进 CRDT 或编辑会话状态机里。
 

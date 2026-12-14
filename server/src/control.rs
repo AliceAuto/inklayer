@@ -173,7 +173,7 @@ impl ControlHub {
     /// Pushes to online clients. If none match, queues for a later reconnect.
     // These fields mirror the public open request one-to-one.
     #[allow(clippy::too_many_arguments)]
-    fn publish(
+    pub(crate) fn publish(
         &self,
         request_id: &str,
         doc_id: &str,
@@ -617,7 +617,7 @@ fn normalize_kind(raw: &str) -> Result<String, ApiError> {
     Ok(kind.to_string())
 }
 
-fn normalize_intent(raw: Option<&str>) -> Result<String, ApiError> {
+pub(crate) fn normalize_intent(raw: Option<&str>) -> Result<String, ApiError> {
     match raw.unwrap_or("edit").trim().to_ascii_lowercase().as_str() {
         "" | "edit" | "write" => Ok("edit".to_string()),
         "view" | "read" | "open" => Ok("view".to_string()),
@@ -627,7 +627,7 @@ fn normalize_intent(raw: Option<&str>) -> Result<String, ApiError> {
     }
 }
 
-fn normalize_target(raw: &str) -> Result<String, ApiError> {
+pub(crate) fn normalize_target(raw: &str) -> Result<String, ApiError> {
     let value = raw.trim().to_ascii_lowercase();
     if value.is_empty() {
         return Ok("all".to_string());

@@ -1,6 +1,7 @@
 pub mod crop;
 pub mod docs;
 pub mod health;
+pub mod links;
 pub mod open_page;
 pub mod releases;
 pub mod sessions;
@@ -22,6 +23,8 @@ pub fn router(state: Arc<AppState>) -> Router {
     let router = Router::new()
         .route("/api/v1/health", get(health::health))
         .route("/open", get(open_page::open))
+        .route("/edit", get(links::open_edit))
+        .route("/api/v1/control/links", post(links::create))
         .route("/api/v1/docs", get(docs::list))
         .route("/api/v1/docs/scan", axum::routing::post(docs::scan))
         .route("/api/v1/docs/by-path", get(docs::by_path))
@@ -99,6 +102,7 @@ async fn require_token(
 ) -> Response {
     if request.uri().path() == "/api/v1/health"
         || request.uri().path() == "/open"
+        || request.uri().path() == "/edit"
         || request.method() == axum::http::Method::OPTIONS
     {
         return next.run(request).await;

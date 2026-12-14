@@ -1005,6 +1005,8 @@ URL 带 `?e=<当前 epoch>` 时返回 `Cache-Control: public, max-age=31536000, 
 - `GET /api/v1/control/ws?client=<device>&kind=pc|android|ios&token=<token>`：长期连接，20s 服务端 Ping；客户端指数退避重连。
 - `POST /api/v1/control/open`：`{doc_id, page, target, intent?, rect?, source?}`；`intent=edit|view`，服务端校验 doc 存在、`page ∈ 1..=page_count`，然后推送。
 - `GET /open?doc=...&page=...&target=...&intent=...`：公开 landing，尝试唤起 `vesselpdf://`，失败时提供下载回退。
+- `POST /api/v1/control/links`：生成短时效 `/edit?...&sig=...` 能力链接。
+- `GET /edit?...&sig=...`：公开但验签，触发控制面投递，不返回 PDF。
 - `GET /api/v1/control/clients`：列出在线 `client/kind`，用于指定单台设备。
 - `GET /api/v1/control/requests/{request_id}`：查询 `queued/delivered/opened/editing/ended`。
 - `POST /api/v1/control/requests/{request_id}/status`：目标客户端上报 `opened|editing|ended`。
