@@ -65,6 +65,7 @@ enum Job {
         display_rect: [f32; 4],
         scale: f32,
         transparent: bool,
+        annotations: bool,
         reply: Sender<Reply>,
     },
 }
@@ -197,6 +198,7 @@ impl RenderPool {
         display_rect: [f32; 4],
         scale: f32,
         transparent: bool,
+        annotations: bool,
     ) -> Result<RgbaImage, RenderError> {
         let (reply_tx, reply_rx) = mpsc::channel();
         let job = Job::Crop {
@@ -209,6 +211,7 @@ impl RenderPool {
             display_rect,
             scale,
             transparent,
+            annotations,
             reply: reply_tx,
         };
         self.send_job(job)?;
@@ -287,6 +290,7 @@ fn worker_loop(pdfium: Pdfium, receiver: Receiver<Job>, cache_bytes: u64) {
                 display_rect,
                 scale,
                 transparent,
+                annotations,
                 reply,
             } => {
                 let result = crop_job(
@@ -301,6 +305,7 @@ fn worker_loop(pdfium: Pdfium, receiver: Receiver<Job>, cache_bytes: u64) {
                     display_rect,
                     scale,
                     transparent,
+                    annotations,
                 );
                 let _ = reply.send(Reply::Crop(result));
             }
@@ -377,6 +382,7 @@ fn crop_job(
     display_rect: [f32; 4],
     scale: f32,
     transparent: bool,
+    annotations: bool,
 ) -> Result<RgbaImage, RenderError> {
     let (render_w, render_h, factor) =
         capped_render_size(display_width_pt, display_height_pt, scale);
@@ -384,7 +390,7 @@ fn crop_job(
     // white and key it out afterwards. This keeps anti-aliased text/ink edges
     // smooth and yields a genuinely transparent PNG for Obsidian.
     let image = cached_page_image(
-        pdfium, page_cache, path, page, epoch, ink_rev, render_w, render_h, false, true,
+        pdfium, page_cache, path, page, epoch, ink_rev, render_w, render_h, false, annotations,
     )?;
     let image = if transparent {
         Arc::new(white_to_alpha((*image).clone()))

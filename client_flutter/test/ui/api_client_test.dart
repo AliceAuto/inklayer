@@ -292,6 +292,7 @@ void main() {
     expect(captured.url.queryParameters['rect'], '10.000,20.000,300.000,400.000');
     expect(captured.url.queryParameters['format'], 'png');
     expect(captured.url.queryParameters['ink'], '1');
+    expect(captured.url.queryParameters['annotations'], '1');
     expect(captured.url.queryParameters['bg'], 'transparent');
     expect(captured.headers['Authorization'], 'Bearer t');
     client.close();

@@ -14,6 +14,7 @@ pub struct CropQuery {
     pub pad: Option<f32>,
     pub format: Option<String>,
     pub ink: Option<u8>,
+    pub annotations: Option<u8>,
     pub bg: Option<String>,
 }
 
@@ -35,6 +36,7 @@ pub async fn crop(
     }
     let transparent = query.bg.as_deref().unwrap_or("transparent") != "white";
     let wait_for_bake = query.ink.unwrap_or(1) != 0;
+    let annotations = query.annotations.unwrap_or(1) != 0;
 
     if wait_for_bake {
         let _ = tokio::time::timeout(
@@ -75,7 +77,7 @@ pub async fn crop(
     ];
 
     let etag = format!(
-        "\"{}-{}-{}-{}-{:.2},{:.2},{:.2},{:.2}-{:.2}-{}-{}\"",
+        "\"{}-{}-{}-{}-{:.2},{:.2},{:.2},{:.2}-{:.2}-{}-{}-{}\"",
         content_tag,
         epoch,
         ink_rev,
@@ -86,7 +88,8 @@ pub async fn crop(
         display_rect[3],
         scale,
         format,
-        transparent
+        transparent,
+        annotations
     );
     if let Some(if_none_match) = headers.get(header::IF_NONE_MATCH) {
         if if_none_match.to_str().ok() == Some(etag.as_str()) {
@@ -108,6 +111,7 @@ pub async fn crop(
             display_rect,
             scale,
             transparent,
+            annotations,
         )?;
         if fmt == "webp" {
             crate::render_pool::encode_webp(&image)

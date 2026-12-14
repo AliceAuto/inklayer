@@ -425,6 +425,7 @@ class ViewerController extends ChangeNotifier {
       crop: <double>[box.left, box.bottom, box.width, box.height],
       transparent: false,
       includeInk: false,
+      annotations: false,
     );
     return buildPageSvg(
       transformer: CoordTransformer(box),

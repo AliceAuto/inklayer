@@ -192,6 +192,7 @@ class ApiClient {
     double scale = 2.0,
     bool transparent = true,
     bool includeInk = true,
+    bool annotations = true,
   }) async {
     if (crop.length != 4 || crop[2] <= 0 || crop[3] <= 0) {
       throw const ApiException('导出区域无效。');
@@ -204,6 +205,7 @@ class ApiClient {
           'scale': scale.toStringAsFixed(2),
           'format': 'png',
           'ink': includeInk ? '1' : '0',
+          'annotations': annotations ? '1' : '0',
           'bg': transparent ? 'transparent' : 'white',
         }),
         headers: _headers,
