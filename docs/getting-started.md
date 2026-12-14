@@ -94,8 +94,8 @@ docker compose logs -f inklayer
 
 从 [Releases](https://github.com/AliceAuto/vessel-pdf/releases/latest) 下载对应安装包：
 
-- Windows：`VesselPDF_0.4.41_x64-setup.exe`
-- Android：`vessel-pdf-0.4.41-arm64.apk`
+- Windows：`VesselPDF_0.4.42_x64-setup.exe`
+- Android：`vessel-pdf-0.4.42-arm64.apk`
 
 安装后打开客户端，在连接页填写：
 

@@ -21,6 +21,15 @@
 - 系统菜单 / 拖放打开
 - 更多真实手写笔设备的延迟与掌压验收
 
+## [0.4.42] - 2026-12-14
+
+### Added
+
+- 部分擦除：橡皮命中长笔画时按采样段切分，保留两侧片段，而不是整笔删除。
+- 片段使用独立 ID、保留原 tool/color/width/author；撤销会删除片段并恢复原笔画。
+- 新增纯几何切分测试；补充与 HandNote 的功能对照和分阶段复现路线
+  `docs/handnote-parity.md`。
+
 ## [0.4.41] - 2026-12-14
 
 ### Added
@@ -204,7 +213,8 @@
 - 机器可读协议契约与架构决策记录。
 - 坐标变换、笔迹几何、同步与烘焙测试基线。
 
-[Unreleased]: https://github.com/AliceAuto/vessel-pdf/compare/v0.4.41...HEAD
+[Unreleased]: https://github.com/AliceAuto/vessel-pdf/compare/v0.4.42...HEAD
+[0.4.42]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.42
 [0.4.41]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.41
 [0.4.40]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.40
 [0.4.39]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.39

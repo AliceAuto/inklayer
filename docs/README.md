@@ -8,6 +8,7 @@
 | 文档 | 适合谁 | 内容 |
 | --- | --- | --- |
 | [engine.md](engine.md) | 集成者 / 二次开发 | 引擎边界、HTTP/WS/深链集成面、参考实现 |
+| [handnote-parity.md](handnote-parity.md) | 产品规划 | 与 HandNote 的功能对照、架构差距和分阶段路线 |
 | [edit-session-protocol.md](edit-session-protocol.md) | 集成者 / 协议设计 | 编辑会话 begin/end、租约、缓存与快照策略（草案） |
 | [getting-started.md](getting-started.md) | 第一次使用 | Docker 启动、放置 PDF、连接客户端、第一条笔迹 |
 | [configuration.md](configuration.md) | 运维 / 部署 | 全部服务端环境变量、客户端构建参数 |

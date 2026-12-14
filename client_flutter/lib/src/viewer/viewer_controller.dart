@@ -14,6 +14,7 @@ import 'package:uuid/uuid.dart';
 import '../api/api_client.dart';
 import '../core/geometry/coord_transformer.dart';
 import '../core/geometry/gestures.dart';
+import '../core/geometry/stroke_split.dart';
 import '../core/gestures/ink_predictor.dart';
 import '../core/gestures/prediction_tuner.dart';
 import '../core/model/ink.dart';
@@ -1525,7 +1526,8 @@ class ViewerController extends ChangeNotifier {
     if (store == null) return;
     final point = transformer.screenToCanonical(screen.x, screen.y);
     final radius = brushes.eraserRadius / transformer.scale;
-    final ids = <String>[];
+    final removed = <String>[];
+    final fragments = <Stroke>[];
     for (final stroke in ink.strokes) {
       if (point.x < stroke.bbox[0] - radius ||
           point.x > stroke.bbox[2] + radius ||
@@ -1533,14 +1535,31 @@ class ViewerController extends ChangeNotifier {
           point.y > stroke.bbox[3] + radius) {
         continue;
       }
-      final hitRadius = radius + stroke.width / 2;
-      for (final sample in stroke.points) {
-        final dx = sample.x - point.x;
-        final dy = sample.y - point.y;
-        if (dx * dx + dy * dy <= hitRadius * hitRadius) {
-          ids.add(stroke.id);
-          break;
-        }
+      final runs = survivingRuns(
+        stroke.points,
+        eraserX: point.x,
+        eraserY: point.y,
+        radius: radius,
+        strokeWidth: stroke.width,
+      );
+      if (runs.length == 1 && runs.single.length == stroke.points.length) {
+        continue;
+      }
+      removed.add(stroke.id);
+      for (final run in runs) {
+        fragments.add(
+          Stroke(
+            id: const Uuid().v7(),
+            page: stroke.page,
+            tool: stroke.tool,
+            color: stroke.color,
+            width: stroke.width,
+            points: run,
+            bbox: bboxOf(run, stroke.width),
+            created: stroke.created,
+            author: stroke.author,
+          ),
+        );
       }
     }
     for (final text in ink.texts) {
@@ -1550,15 +1569,39 @@ class ViewerController extends ChangeNotifier {
           point.x <= text.x + text.width + radius &&
           point.y >= text.y - height - radius &&
           point.y <= text.y + radius) {
-        ids.add(text.id);
+        removed.add(text.id);
       }
     }
-    if (ids.isEmpty) return;
+    if (removed.isEmpty) return;
     try {
-      final update = store.deleteIds(ids: ids);
+      final update = store.deleteIds(ids: removed);
       _sync?.sendLocalUpdate(update);
-      _undoStack.add(UndoEntry(deleted: ids));
-      ink.removeIds(ids.toSet());
+      for (final fragment in fragments) {
+        final insert = store.insertStroke(
+          stroke: StrokeView(
+            id: fragment.id,
+            page: fragment.page,
+            tool: fragment.tool.code,
+            color: fragment.color,
+            width: fragment.width,
+            points: encodePoints(fragment.points),
+            bbox: Float32List.fromList(fragment.bbox),
+            created: fragment.created,
+            author: fragment.author,
+          ),
+        );
+        _sync?.sendLocalUpdate(insert);
+      }
+      _undoStack.add(
+        UndoEntry(
+          added: fragments.map((stroke) => stroke.id).toList(growable: false),
+          deleted: removed,
+        ),
+      );
+      ink.removeIds(removed.toSet());
+      for (final fragment in fragments) {
+        ink.addStroke(fragment);
+      }
       _schedulePersist();
     } catch (error) {
       _error = '擦除失败：$error';
