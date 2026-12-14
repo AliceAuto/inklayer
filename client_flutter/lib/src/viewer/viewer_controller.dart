@@ -3,6 +3,7 @@ library;
 
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 import 'dart:ui' show Size;
 
 import 'package:flutter/foundation.dart';
@@ -25,7 +26,7 @@ import '../rust/api/store.dart';
 import '../sync/local_state_store.dart';
 import '../sync/sync_controller.dart';
 
-enum ViewerTool { pen, highlighter, marker, eraser }
+enum ViewerTool { pen, highlighter, marker, eraser, lasso }
 
 /// Whether the server has acknowledged the latest local edits with a bake.
 enum InkSaveState { saved, saving, error }
@@ -58,6 +59,7 @@ class BrushSettings {
     ViewerTool.highlighter => highlighterWidth,
     ViewerTool.marker => markerWidth,
     ViewerTool.eraser => eraserRadius,
+    ViewerTool.lasso => 1,
   };
 
   int colorFor(ViewerTool tool) => switch (tool) {
@@ -65,6 +67,7 @@ class BrushSettings {
     ViewerTool.highlighter => highlighterColor,
     ViewerTool.marker => markerColor,
     ViewerTool.eraser => 0,
+    ViewerTool.lasso => 0,
   };
 }
 
@@ -217,6 +220,9 @@ class ViewerController extends ChangeNotifier {
   int _strokeStartedAt = 0;
   ActiveInk? _active;
   Pt? _eraserHover;
+  final List<Pt> _lasso = <Pt>[];
+  final Set<String> _selectedIds = <String>{};
+  bool _lassoSelecting = false;
   final InkPredictor _predictor = InkPredictor();
   PredictionTuner? _predictionTuner;
   final List<TimedInkSample> _strokeTimedSamples = <TimedInkSample>[];
@@ -379,6 +385,37 @@ class ViewerController extends ChangeNotifier {
 
   /// Server-side bake acknowledgement for the status pill.
   InkSaveState get saveState => _saveState;
+
+  List<Pt> get lassoPoints => List<Pt>.unmodifiable(_lasso);
+  Set<String> get selectedIds => Set<String>.unmodifiable(_selectedIds);
+  bool get hasSelection => _selectedIds.isNotEmpty;
+
+  void clearSelection() {
+    if (_selectedIds.isEmpty && _lasso.isEmpty) return;
+    _selectedIds.clear();
+    _lasso.clear();
+    _lassoSelecting = false;
+    notifyListeners();
+  }
+
+  void deleteSelection() {
+    if (readOnly || _selectedIds.isEmpty) return;
+    final store = _store;
+    if (store == null) return;
+    final ids = _selectedIds.toList(growable: false);
+    try {
+      final update = store.deleteIds(ids: ids);
+      _sync?.sendLocalUpdate(update);
+      _undoStack.add(UndoEntry(deleted: ids));
+      _selectedIds.clear();
+      _lasso.clear();
+      unawaited(_refreshSnapshot());
+      _schedulePersist();
+    } catch (error) {
+      _error = '删除选中笔迹失败：$error';
+    }
+    notifyListeners();
+  }
 
   TilePageInfo get tilePage {
     final page = _currentPage;
@@ -615,6 +652,9 @@ class ViewerController extends ChangeNotifier {
     if (clamped == _pageIndex) return;
     _clearPrediction();
     _predictor.clear();
+    _lasso.clear();
+    _selectedIds.clear();
+    _lassoSelecting = false;
     _pageIndex = clamped;
     final pageBox = _pageBoxFor(_manifest, clamped);
     final currentScale = transformer.scale;
@@ -638,6 +678,11 @@ class ViewerController extends ChangeNotifier {
     _clearPrediction();
     _predictor.clear();
     if (tool != ViewerTool.eraser) _eraserHover = null;
+    if (tool != ViewerTool.lasso) {
+      _lasso.clear();
+      _selectedIds.clear();
+      _lassoSelecting = false;
+    }
     _textPlacement = false;
     _tool = tool;
     notifyListeners();
@@ -794,6 +839,25 @@ class ViewerController extends ChangeNotifier {
       return;
     }
 
+    if (_tool == ViewerTool.lasso) {
+      if (isMouse &&
+          (event.buttons & kSecondaryMouseButton != 0 ||
+              event.buttons & kMiddleMouseButton != 0)) {
+        _beginMousePan(event.pointer, point);
+        return;
+      }
+      if (isPen || isMouse) {
+        _lassoSelecting = true;
+        _pointerId = event.pointer;
+        _lasso
+          ..clear()
+          ..add(point);
+        _selectedIds.clear();
+        notifyListeners();
+      }
+      return;
+    }
+
     if (_textPlacement) {
       if (isMouse && event.buttons & kSecondaryMouseButton != 0) {
         _textPlacement = false;
@@ -864,6 +928,11 @@ class ViewerController extends ChangeNotifier {
   void onPointerMove(PointerMoveEvent event) {
     final local = event.localPosition;
     final point = Pt(local.dx, local.dy);
+    if (_lassoSelecting && _pointerId == event.pointer) {
+      _lasso.add(point);
+      notifyListeners();
+      return;
+    }
     final isTouch = event.kind == PointerDeviceKind.touch;
     if (isTouch && _touchPoints.containsKey(event.pointer)) {
       _touchPoints[event.pointer] = point;
@@ -943,6 +1012,11 @@ class ViewerController extends ChangeNotifier {
       _penActive = false;
       _lastPenAt = DateTime.now().millisecondsSinceEpoch;
     }
+    if (_lassoSelecting && _pointerId == event.pointer) {
+      _finishLasso();
+      _pointerId = null;
+      return;
+    }
     if (_panPointerId == event.pointer) {
       _panPointerId = null;
       _pan = null;
@@ -981,6 +1055,11 @@ class ViewerController extends ChangeNotifier {
 
   void onPointerCancel(PointerCancelEvent event) {
     _eraserHover = null;
+    if (_lassoSelecting) {
+      _lassoSelecting = false;
+      _lasso.clear();
+      _pointerId = null;
+    }
     if (_pointerId == event.pointer) {
       _pointerId = null;
       _clearPrediction();
@@ -1004,6 +1083,36 @@ class ViewerController extends ChangeNotifier {
     final local = event.localPosition;
     final factor = math.exp(-event.scrollDelta.dy * 0.0015);
     zoomAt(factor, Pt(local.dx, local.dy));
+  }
+
+  void _finishLasso() {
+    _lassoSelecting = false;
+    if (_lasso.length < 3) {
+      _lasso.clear();
+      _selectedIds.clear();
+      notifyListeners();
+      return;
+    }
+    final path = ui.Path()
+      ..addPolygon(<ui.Offset>[
+        for (final point in _lasso) ui.Offset(point.x, point.y),
+      ], true);
+    final selected = <String>{};
+    for (final stroke in ink.strokes) {
+      for (var index = 0; index < stroke.points.length; index += 3) {
+        final point = stroke.points[index];
+        final screen = transformer.canonicalToScreen(point.x, point.y);
+        if (path.contains(ui.Offset(screen.x, screen.y))) {
+          selected.add(stroke.id);
+          break;
+        }
+      }
+    }
+    _selectedIds
+      ..clear()
+      ..addAll(selected);
+    _lasso.clear();
+    notifyListeners();
   }
 
   void _beginPan(Pt point) {
@@ -1097,6 +1206,7 @@ class ViewerController extends ChangeNotifier {
       ViewerTool.highlighter => Tool.highlighter,
       ViewerTool.marker => Tool.marker,
       ViewerTool.eraser => Tool.pen,
+      ViewerTool.lasso => Tool.pen,
     };
     final active = ActiveInk(
       id: const Uuid().v7(),

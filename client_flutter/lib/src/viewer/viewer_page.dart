@@ -417,6 +417,16 @@ class _ViewerPageState extends State<ViewerPage>
       controller.setTool(ViewerTool.marker);
     } else if (key == LogicalKeyboardKey.keyE) {
       controller.setTool(ViewerTool.eraser);
+    } else if (key == LogicalKeyboardKey.keyL) {
+      controller.setTool(ViewerTool.lasso);
+    } else if (key == LogicalKeyboardKey.escape) {
+      controller.clearSelection();
+    } else if (key == LogicalKeyboardKey.delete ||
+        key == LogicalKeyboardKey.backspace) {
+      if (controller.hasSelection) {
+        controller.deleteSelection();
+        return KeyEventResult.handled;
+      }
     } else if (key == LogicalKeyboardKey.keyT) {
       controller.toggleTextPlacement();
     } else if (key == LogicalKeyboardKey.bracketLeft) {
@@ -951,6 +961,12 @@ class _ToolDock extends StatelessWidget {
                   icon: Icons.cleaning_services_rounded,
                   label: '橡皮 (E)',
                 ),
+                _ToolButton(
+                  controller: controller,
+                  tool: ViewerTool.lasso,
+                  icon: Icons.highlight_alt_rounded,
+                  label: '套索 (L)',
+                ),
                 IconButton(
                   tooltip: '插入文本 (T)',
                   onPressed: controller.toggleTextPlacement,
@@ -976,6 +992,18 @@ class _ToolDock extends StatelessWidget {
                   onPressed: controller.canUndo ? controller.undo : null,
                   icon: const Icon(Icons.undo_rounded, size: 20),
                 ),
+                if (controller.hasSelection)
+                  IconButton(
+                    tooltip: '删除选中 (Delete)',
+                    onPressed: controller.deleteSelection,
+                    icon: const Icon(Icons.delete_outline_rounded, size: 20),
+                  ),
+                if (controller.hasSelection)
+                  IconButton(
+                    tooltip: '取消选择 (Esc)',
+                    onPressed: controller.clearSelection,
+                    icon: const Icon(Icons.close_rounded, size: 20),
+                  ),
                 IconButton(
                   tooltip: controller.predictionEnabled ? '笔迹预测：开' : '笔迹预测：关',
                   onPressed: () => controller.setPredictionEnabled(
@@ -1072,6 +1100,7 @@ class _ToolDock extends StatelessWidget {
             ViewerTool.highlighter => '荧光笔设置',
             ViewerTool.marker => '马克笔设置',
             ViewerTool.eraser => '橡皮设置',
+            ViewerTool.lasso => '套索',
           }),
           content: StatefulBuilder(
             builder: (context, setState) {
@@ -1143,6 +1172,8 @@ class _ToolDock extends StatelessWidget {
                   case ViewerTool.marker:
                     controller.brushes.markerWidth = width;
                     controller.brushes.markerColor = color;
+                  case ViewerTool.lasso:
+                    break;
                   case ViewerTool.eraser:
                     break;
                 }

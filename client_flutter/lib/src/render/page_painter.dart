@@ -131,12 +131,16 @@ class InkOverlayPainter extends CustomPainter {
     required Listenable repaint,
     this.eraserPosition,
     this.eraserRadiusPx = 0,
+    this.lassoPoints = const <Pt>[],
+    this.selectedIds = const <String>{},
   }) : super(repaint: repaint);
 
   final CoordTransformer transformer;
   final InkPageModel ink;
   final Pt? eraserPosition;
   final double eraserRadiusPx;
+  final List<Pt> lassoPoints;
+  final Set<String> selectedIds;
 
   @override
   void paint(ui.Canvas canvas, Size size) {
@@ -185,6 +189,36 @@ class InkOverlayPainter extends CustomPainter {
           ..color = colorFromRgba(active.color, active.tool.alpha),
       );
       canvas.restore();
+    }
+
+    if (selectedIds.isNotEmpty) {
+      canvas.save();
+      canvas.transform(_affineMatrix(matrix));
+      final paint = Paint()
+        ..style = PaintingStyle.fill
+        ..isAntiAlias = true
+        ..color = const ui.Color(0x332563eb);
+      for (final stroke in ink.strokes) {
+        if (selectedIds.contains(stroke.id)) {
+          canvas.drawPath(ink.pathFor(stroke), paint);
+        }
+      }
+      canvas.restore();
+    }
+
+    if (lassoPoints.length > 1) {
+      final path = ui.Path()
+        ..addPolygon(<ui.Offset>[
+          for (final point in lassoPoints) ui.Offset(point.x, point.y),
+        ], true);
+      canvas.drawPath(path, Paint()..color = const ui.Color(0x1a2563eb));
+      canvas.drawPath(
+        path,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.5
+          ..color = const ui.Color(0xcc2563eb),
+      );
     }
 
     final eraser = eraserPosition;

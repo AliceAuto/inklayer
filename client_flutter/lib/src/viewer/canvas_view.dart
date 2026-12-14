@@ -55,6 +55,8 @@ class _InkCanvasViewState extends State<InkCanvasView> {
                 ]),
                 eraserPosition: controller.eraserHover,
                 eraserRadiusPx: controller.eraserRadiusPx,
+                lassoPoints: controller.lassoPoints,
+                selectedIds: controller.selectedIds,
               );
         return Listener(
           key: _canvasKey,
@@ -94,7 +96,8 @@ class _InkCanvasViewState extends State<InkCanvasView> {
       ViewerTool.eraser => SystemMouseCursors.precise,
       ViewerTool.pen ||
       ViewerTool.highlighter ||
-      ViewerTool.marker => SystemMouseCursors.precise,
+      ViewerTool.marker ||
+      ViewerTool.lasso => SystemMouseCursors.precise,
     };
   }
 }

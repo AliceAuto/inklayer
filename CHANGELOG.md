@@ -21,6 +21,15 @@
 - 系统菜单 / 拖放打开
 - 更多真实手写笔设备的延迟与掌压验收
 
+## [0.4.41] - 2026-12-14
+
+### Added
+
+- 套索选择工具：手写笔/鼠标画闭合区域，选中区域内笔迹并高亮。
+- 选中后工具坞出现“删除选中 / 取消选择”，支持 Delete/Backspace 删除、Esc 取消。
+- 套索删除进入撤销栈，可恢复；只读模式不启用。
+- 相关渲染测试；Flutter 测试增至 125 个。
+
 ## [0.4.40] - 2026-12-14
 
 ### Added
@@ -195,7 +204,8 @@
 - 机器可读协议契约与架构决策记录。
 - 坐标变换、笔迹几何、同步与烘焙测试基线。
 
-[Unreleased]: https://github.com/AliceAuto/vessel-pdf/compare/v0.4.40...HEAD
+[Unreleased]: https://github.com/AliceAuto/vessel-pdf/compare/v0.4.41...HEAD
+[0.4.41]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.41
 [0.4.40]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.40
 [0.4.39]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.39
 [0.4.38]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.38

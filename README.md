@@ -42,6 +42,7 @@ Obsidian（PDF.js）、Acrobat、Preview 无需插件即可查看带笔锋的批
 | 低延迟 | 常加速度 Kalman 预测 + PID 前导控制 + 曲率限幅 + 端侧自校准 |
 | 按需渲染 | 512px WebP 瓦片、透明 PNG/WebP 裁剪，不下载整本 PDF |
 | 书写状态 | 文档栏显示“保存中/已保存”，页面缩略图快速跳页 |
+| 套索选择 | 闭合区域选笔迹，删除/取消，进入撤销栈 |
 | 跨设备唤起 | `vesselpdf://open|edit?...&target=android`、`/open` HTTPS landing 或短时效 `/edit` 签名链接，精确到 PDF 页码 |
 | 自托管更新 | 服务端扫描版本通道，客户端内更新横幅；也提供 GitHub Releases |
 | 可审计 | 架构契约、Wire Protocol、ADR、故障恢复矩阵全部在仓库内 |
@@ -192,7 +193,7 @@ CI 在 [.github/workflows/verify.yml](.github/workflows/verify.yml) 中执行同
 
 ## 状态
 
-当前 **MVP 0.4.40**：Flutter 客户端已覆盖连接、文档库、PDF 瓦片、压感书写、
+当前 **MVP 0.4.41**：Flutter 客户端已覆盖连接、文档库、PDF 瓦片、压感书写、
 橡皮/撤销、文本、CRDT 同步、跨设备按页打开、端侧预测自校准与自托管更新。
 
 已知限制：
