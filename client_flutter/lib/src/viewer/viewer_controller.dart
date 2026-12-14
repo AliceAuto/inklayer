@@ -14,11 +14,15 @@ import 'package:uuid/uuid.dart';
 import '../api/api_client.dart';
 import '../core/geometry/coord_transformer.dart';
 import '../core/geometry/gestures.dart';
+import '../core/geometry/shape_recognizer.dart';
 import '../core/geometry/stroke_split.dart';
+import '../core/geometry/stroke_transform.dart';
 import '../core/gestures/ink_predictor.dart';
 import '../core/gestures/prediction_tuner.dart';
 import '../core/model/ink.dart';
+import '../core/model/laser.dart';
 import '../core/sync/wire.dart';
+import '../export/page_svg.dart';
 import '../models/doc.dart';
 import '../platform/ink_telemetry.dart';
 import '../render/ink_page.dart';
@@ -27,7 +31,7 @@ import '../rust/api/store.dart';
 import '../sync/local_state_store.dart';
 import '../sync/sync_controller.dart';
 
-enum ViewerTool { pen, highlighter, marker, eraser, lasso }
+enum ViewerTool { pen, highlighter, marker, shape, laser, eraser, lasso }
 
 /// Whether the server has acknowledged the latest local edits with a bake.
 enum InkSaveState { saved, saving, error }
@@ -42,33 +46,39 @@ class BrushSettings {
     this.highlighterWidth = 14,
     this.markerWidth = 4.5,
     this.eraserRadius = 6,
+    this.laserWidth = 2.5,
     this.penColor = 0x111827ff,
     this.highlighterColor = 0xffd400ff,
     this.markerColor = 0x2563ebff,
+    this.laserColor = 0xff3b30ff,
   });
 
   double penWidth;
   double highlighterWidth;
   double markerWidth;
   double eraserRadius;
+  double laserWidth;
   int penColor;
   int highlighterColor;
   int markerColor;
+  int laserColor;
 
   double widthFor(ViewerTool tool) => switch (tool) {
-    ViewerTool.pen => penWidth,
+    ViewerTool.pen || ViewerTool.shape => penWidth,
     ViewerTool.highlighter => highlighterWidth,
     ViewerTool.marker => markerWidth,
     ViewerTool.eraser => eraserRadius,
     ViewerTool.lasso => 1,
+    ViewerTool.laser => laserWidth,
   };
 
   int colorFor(ViewerTool tool) => switch (tool) {
-    ViewerTool.pen => penColor,
+    ViewerTool.pen || ViewerTool.shape => penColor,
     ViewerTool.highlighter => highlighterColor,
     ViewerTool.marker => markerColor,
     ViewerTool.eraser => 0,
     ViewerTool.lasso => 0,
+    ViewerTool.laser => laserColor,
   };
 }
 
@@ -224,6 +234,13 @@ class ViewerController extends ChangeNotifier {
   final List<Pt> _lasso = <Pt>[];
   final Set<String> _selectedIds = <String>{};
   bool _lassoSelecting = false;
+  bool _movingSelection = false;
+  Pt _moveStartCanonical = const Pt(0, 0);
+  Pt _selectionOffset = const Pt(0, 0);
+  List<Stroke> _movingStrokes = const <Stroke>[];
+  final List<LaserTrail> _laserTrails = <LaserTrail>[];
+  LaserTrail? _laserActive;
+  Timer? _laserTimer;
   final InkPredictor _predictor = InkPredictor();
   PredictionTuner? _predictionTuner;
   final List<TimedInkSample> _strokeTimedSamples = <TimedInkSample>[];
@@ -387,15 +404,53 @@ class ViewerController extends ChangeNotifier {
   /// Server-side bake acknowledgement for the status pill.
   InkSaveState get saveState => _saveState;
 
+  /// Render the current page with baked ink as PNG bytes.
+  Future<Uint8List> exportCurrentPagePng() {
+    final page = _currentPage;
+    final box = _pageBoxFor(_manifest, page.index);
+    return api.pagePng(
+      docId: docId,
+      page: page.index,
+      crop: <double>[box.left, box.bottom, box.width, box.height],
+    );
+  }
+
+  /// Build an SVG with a raster page background and vector ink on top.
+  Future<String> exportCurrentPageSvg() async {
+    final page = _currentPage;
+    final box = _pageBoxFor(_manifest, page.index);
+    final background = await api.pagePng(
+      docId: docId,
+      page: page.index,
+      crop: <double>[box.left, box.bottom, box.width, box.height],
+      transparent: false,
+      includeInk: false,
+    );
+    return buildPageSvg(
+      transformer: CoordTransformer(box),
+      strokes: ink.strokes,
+      texts: ink.texts,
+      backgroundPng: background,
+    );
+  }
+
   List<Pt> get lassoPoints => List<Pt>.unmodifiable(_lasso);
   Set<String> get selectedIds => Set<String>.unmodifiable(_selectedIds);
   bool get hasSelection => _selectedIds.isNotEmpty;
+  bool get movingSelection => _movingSelection;
+  Pt get selectionOffset => _selectionOffset;
+
+  List<LaserTrail> get laserTrails => <LaserTrail>[
+    ..._laserTrails,
+    ?_laserActive,
+  ];
 
   void clearSelection() {
     if (_selectedIds.isEmpty && _lasso.isEmpty) return;
     _selectedIds.clear();
     _lasso.clear();
     _lassoSelecting = false;
+    _resetSelectionMove();
     notifyListeners();
   }
 
@@ -404,6 +459,7 @@ class ViewerController extends ChangeNotifier {
     final store = _store;
     if (store == null) return;
     final ids = _selectedIds.toList(growable: false);
+    _resetSelectionMove();
     try {
       final update = store.deleteIds(ids: ids);
       _sync?.sendLocalUpdate(update);
@@ -416,6 +472,66 @@ class ViewerController extends ChangeNotifier {
       _error = '删除选中笔迹失败：$error';
     }
     notifyListeners();
+  }
+
+  /// Duplicate the current selection with a small offset (Ctrl+D).
+  void duplicateSelection() {
+    if (readOnly || _selectedIds.isEmpty) return;
+    final store = _store;
+    if (store == null) return;
+    final originals = <Stroke>[
+      for (final stroke in ink.strokes)
+        if (_selectedIds.contains(stroke.id)) stroke,
+    ];
+    if (originals.isEmpty) return;
+    final copies = <Stroke>[
+      for (final stroke in originals)
+        translateStroke(
+          stroke: stroke,
+          id: const Uuid().v7(),
+          dx: 12,
+          dy: -12,
+        ),
+    ];
+    try {
+      for (final stroke in copies) {
+        final update = store.insertStroke(
+          stroke: StrokeView(
+            id: stroke.id,
+            page: stroke.page,
+            tool: stroke.tool.code,
+            color: stroke.color,
+            width: stroke.width,
+            points: encodePoints(stroke.points),
+            bbox: Float32List.fromList(stroke.bbox),
+            created: stroke.created,
+            author: stroke.author,
+          ),
+        );
+        _sync?.sendLocalUpdate(update);
+      }
+      _undoStack.add(
+        UndoEntry(added: <String>[for (final stroke in copies) stroke.id]),
+      );
+      for (final stroke in copies) {
+        ink.addStroke(stroke);
+      }
+      _selectedIds
+        ..clear()
+        ..addAll(copies.map((stroke) => stroke.id));
+      _schedulePersist();
+    } catch (error) {
+      _error = '复制选中笔迹失败：$error';
+    }
+    notifyListeners();
+  }
+
+  void _resetSelectionMove() {
+    final wasHidden = ink.hiddenIds.isNotEmpty;
+    _movingSelection = false;
+    _selectionOffset = const Pt(0, 0);
+    _movingStrokes = const <Stroke>[];
+    if (wasHidden) ink.setHiddenStrokeIds(const <String>{});
   }
 
   TilePageInfo get tilePage {
@@ -656,6 +772,8 @@ class ViewerController extends ChangeNotifier {
     _lasso.clear();
     _selectedIds.clear();
     _lassoSelecting = false;
+    _resetSelectionMove();
+    _clearLaser();
     _pageIndex = clamped;
     final pageBox = _pageBoxFor(_manifest, clamped);
     final currentScale = transformer.scale;
@@ -676,6 +794,7 @@ class ViewerController extends ChangeNotifier {
   void setTool(ViewerTool tool) {
     if (readOnly || _tool == tool) return;
     if (_active != null) _commitActive();
+    if (_laserActive != null) _finishLaser();
     _clearPrediction();
     _predictor.clear();
     if (tool != ViewerTool.eraser) _eraserHover = null;
@@ -683,6 +802,7 @@ class ViewerController extends ChangeNotifier {
       _lasso.clear();
       _selectedIds.clear();
       _lassoSelecting = false;
+      _resetSelectionMove();
     }
     _textPlacement = false;
     _tool = tool;
@@ -848,6 +968,11 @@ class ViewerController extends ChangeNotifier {
         return;
       }
       if (isPen || isMouse) {
+        if (_selectedIds.isNotEmpty && _hitSelection(point)) {
+          _beginSelectionMove(event.pointer, point);
+          return;
+        }
+        _resetSelectionMove();
         _lassoSelecting = true;
         _pointerId = event.pointer;
         _lasso
@@ -917,6 +1042,10 @@ class ViewerController extends ChangeNotifier {
       _pointerId = event.pointer;
     }
 
+    if (_tool == ViewerTool.laser) {
+      _startLaser(event.pointer, point);
+      return;
+    }
     if (_tool == ViewerTool.eraser) {
       _erasing = true;
       updateEraserHover(point);
@@ -929,6 +1058,16 @@ class ViewerController extends ChangeNotifier {
   void onPointerMove(PointerMoveEvent event) {
     final local = event.localPosition;
     final point = Pt(local.dx, local.dy);
+    if (_movingSelection && _pointerId == event.pointer) {
+      final canonical = transformer.screenToCanonical(point.x, point.y);
+      if (!canonical.x.isFinite || !canonical.y.isFinite) return;
+      _selectionOffset = Pt(
+        canonical.x - _moveStartCanonical.x,
+        canonical.y - _moveStartCanonical.y,
+      );
+      notifyListeners();
+      return;
+    }
     if (_lassoSelecting && _pointerId == event.pointer) {
       _lasso.add(point);
       notifyListeners();
@@ -954,6 +1093,10 @@ class ViewerController extends ChangeNotifier {
     if (_erasing) {
       updateEraserHover(point);
       _eraseAt(point);
+      return;
+    }
+    if (_laserActive != null && _pointerId == event.pointer) {
+      _extendLaser(point);
       return;
     }
     final active = _active;
@@ -1013,6 +1156,11 @@ class ViewerController extends ChangeNotifier {
       _penActive = false;
       _lastPenAt = DateTime.now().millisecondsSinceEpoch;
     }
+    if (_movingSelection && _pointerId == event.pointer) {
+      _finishSelectionMove();
+      _pointerId = null;
+      return;
+    }
     if (_lassoSelecting && _pointerId == event.pointer) {
       _finishLasso();
       _pointerId = null;
@@ -1051,11 +1199,20 @@ class ViewerController extends ChangeNotifier {
       notifyListeners();
       return;
     }
+    if (_laserActive != null) {
+      _finishLaser();
+      notifyListeners();
+      return;
+    }
     _commitActive();
   }
 
   void onPointerCancel(PointerCancelEvent event) {
     _eraserHover = null;
+    if (_movingSelection && _pointerId == event.pointer) {
+      _resetSelectionMove();
+      _pointerId = null;
+    }
     if (_lassoSelecting) {
       _lassoSelecting = false;
       _lasso.clear();
@@ -1068,6 +1225,7 @@ class ViewerController extends ChangeNotifier {
       _active = null;
       ink.setActive(null);
     }
+    _laserActive = null;
     _touchPoints.remove(event.pointer);
     if (_pinch != null && _touchPoints.length < 2) _pinch = null;
     if (_pan != null && _touchPoints.isEmpty) {
@@ -1084,6 +1242,66 @@ class ViewerController extends ChangeNotifier {
     final local = event.localPosition;
     final factor = math.exp(-event.scrollDelta.dy * 0.0015);
     zoomAt(factor, Pt(local.dx, local.dy));
+  }
+
+  void _startLaser(int pointer, Pt screen) {
+    final canonical = transformer.screenToCanonical(screen.x, screen.y);
+    if (!canonical.x.isFinite || !canonical.y.isFinite) return;
+    _pointerId = pointer;
+    _laserActive = LaserTrail(
+      points: <Pt>[Pt(canonical.x, canonical.y)],
+      createdAt: DateTime.now().millisecondsSinceEpoch,
+      color: brushes.colorFor(ViewerTool.laser),
+      width: brushes.widthFor(ViewerTool.laser),
+    );
+    _laserTimer ??= Timer.periodic(
+      const Duration(milliseconds: 24),
+      (_) => _tickLaser(),
+    );
+    notifyListeners();
+  }
+
+  void _extendLaser(Pt screen) {
+    final trail = _laserActive;
+    if (trail == null) return;
+    final canonical = transformer.screenToCanonical(screen.x, screen.y);
+    if (!canonical.x.isFinite || !canonical.y.isFinite) return;
+    final last = trail.points.last;
+    final dx = canonical.x - last.x;
+    final dy = canonical.y - last.y;
+    if (dx * dx + dy * dy < 0.16) return;
+    if (trail.points.length >= 4096) {
+      trail.points.removeRange(0, 2048);
+    }
+    trail.points.add(Pt(canonical.x, canonical.y));
+    notifyListeners();
+  }
+
+  void _finishLaser() {
+    final trail = _laserActive;
+    _laserActive = null;
+    if (trail != null && trail.points.isNotEmpty) {
+      _laserTrails.add(trail);
+    }
+    _tickLaser();
+  }
+
+  void _tickLaser() {
+    if (_disposed) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    _laserTrails.removeWhere((trail) => trail.expiredAt(now));
+    if (_laserActive == null && _laserTrails.isEmpty) {
+      _laserTimer?.cancel();
+      _laserTimer = null;
+    }
+    notifyListeners();
+  }
+
+  void _clearLaser() {
+    _laserActive = null;
+    _laserTrails.clear();
+    _laserTimer?.cancel();
+    _laserTimer = null;
   }
 
   void _finishLasso() {
@@ -1113,6 +1331,110 @@ class ViewerController extends ChangeNotifier {
       ..clear()
       ..addAll(selected);
     _lasso.clear();
+    notifyListeners();
+  }
+
+  /// True when [screen] is close enough to a selected stroke to start a drag.
+  bool _hitSelection(Pt screen) {
+    final canonical = transformer.screenToCanonical(screen.x, screen.y);
+    if (!canonical.x.isFinite || !canonical.y.isFinite) return false;
+    final tolerance = 10.0 / transformer.scale;
+    for (final stroke in ink.strokes) {
+      if (!_selectedIds.contains(stroke.id)) continue;
+      final radius = tolerance + stroke.width / 2;
+      final radiusSquared = radius * radius;
+      for (final point in stroke.points) {
+        final dx = point.x - canonical.x;
+        final dy = point.y - canonical.y;
+        if (dx * dx + dy * dy <= radiusSquared) return true;
+      }
+    }
+    return false;
+  }
+
+  void _beginSelectionMove(int pointer, Pt screen) {
+    final canonical = transformer.screenToCanonical(screen.x, screen.y);
+    if (!canonical.x.isFinite || !canonical.y.isFinite) return;
+    _movingStrokes = <Stroke>[
+      for (final stroke in ink.strokes)
+        if (_selectedIds.contains(stroke.id)) stroke,
+    ];
+    if (_movingStrokes.isEmpty) return;
+    _lassoSelecting = false;
+    _lasso.clear();
+    _movingSelection = true;
+    _pointerId = pointer;
+    _moveStartCanonical = canonical;
+    _selectionOffset = const Pt(0, 0);
+    ink.setHiddenStrokeIds(Set<String>.of(_selectedIds));
+    notifyListeners();
+  }
+
+  void _finishSelectionMove() {
+    final originals = _movingStrokes;
+    final offset = _selectionOffset;
+    final store = _store;
+    final moved = <Stroke>[
+      for (final stroke in originals)
+        translateStroke(
+          stroke: stroke,
+          id: const Uuid().v7(),
+          dx: offset.x,
+          dy: offset.y,
+        ),
+    ];
+    final originalsHidden = ink.hiddenIds.isNotEmpty;
+    _movingSelection = false;
+    _selectionOffset = const Pt(0, 0);
+    _movingStrokes = const <Stroke>[];
+    if (originals.isEmpty ||
+        offset.x.abs() < 0.01 && offset.y.abs() < 0.01 ||
+        store == null) {
+      if (originalsHidden) ink.setHiddenStrokeIds(const <String>{});
+      notifyListeners();
+      return;
+    }
+    try {
+      final originalIds = <String>[
+        for (final stroke in originals) stroke.id,
+      ];
+      final update = store.deleteIds(ids: originalIds);
+      _sync?.sendLocalUpdate(update);
+      for (final stroke in moved) {
+        final insert = store.insertStroke(
+          stroke: StrokeView(
+            id: stroke.id,
+            page: stroke.page,
+            tool: stroke.tool.code,
+            color: stroke.color,
+            width: stroke.width,
+            points: encodePoints(stroke.points),
+            bbox: Float32List.fromList(stroke.bbox),
+            created: stroke.created,
+            author: stroke.author,
+          ),
+        );
+        _sync?.sendLocalUpdate(insert);
+      }
+      _undoStack.add(
+        UndoEntry(
+          added: <String>[for (final stroke in moved) stroke.id],
+          deleted: originalIds,
+        ),
+      );
+      ink.setHiddenStrokeIds(const <String>{});
+      ink.removeIds(originalIds.toSet());
+      for (final stroke in moved) {
+        ink.addStroke(stroke);
+      }
+      _selectedIds
+        ..clear()
+        ..addAll(moved.map((stroke) => stroke.id));
+      _schedulePersist();
+    } catch (error) {
+      _error = '移动选中笔迹失败：$error';
+      if (originalsHidden) ink.setHiddenStrokeIds(const <String>{});
+    }
     notifyListeners();
   }
 
@@ -1203,11 +1525,12 @@ class ViewerController extends ChangeNotifier {
   }) {
     final canonical = transformer.screenToCanonical(screen.x, screen.y);
     final tool = switch (_tool) {
-      ViewerTool.pen => Tool.pen,
+      ViewerTool.pen || ViewerTool.shape => Tool.pen,
       ViewerTool.highlighter => Tool.highlighter,
       ViewerTool.marker => Tool.marker,
       ViewerTool.eraser => Tool.pen,
       ViewerTool.lasso => Tool.pen,
+      ViewerTool.laser => Tool.pen,
     };
     final active = ActiveInk(
       id: const Uuid().v7(),
@@ -1474,14 +1797,19 @@ class ViewerController extends ChangeNotifier {
     _active = null;
     ink.setActive(null);
     if (active == null || active.points.isEmpty) return;
+    var points = active.points;
+    if (_tool == ViewerTool.shape && points.length >= 3) {
+      final recognized = recognizeShape(points);
+      if (recognized != null) points = recognized.points;
+    }
     final stroke = Stroke(
       id: active.id,
       page: _pageIndex,
       tool: active.tool,
       color: active.color,
       width: active.width,
-      points: active.points,
-      bbox: bboxOf(active.points, active.width),
+      points: points,
+      bbox: bboxOf(points, active.width),
       created: DateTime.now().millisecondsSinceEpoch,
       author: author,
     );
@@ -1510,7 +1838,7 @@ class ViewerController extends ChangeNotifier {
         tool: active.tool,
         width: active.width,
         color: active.color,
-        points: active.points,
+        points: points,
         isFinal: true,
       );
       _schedulePersist();
@@ -1820,6 +2148,7 @@ class ViewerController extends ChangeNotifier {
       unawaited(localState.save(docId, store.fullState()));
     }
     _liveExpiryTimer?.cancel();
+    _laserTimer?.cancel();
     for (final timer in _liveTimers.values) {
       timer.cancel();
     }

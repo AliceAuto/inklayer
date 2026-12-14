@@ -44,6 +44,10 @@ Obsidian（PDF.js）、Acrobat、Preview 无需插件即可查看带笔锋的批
 | 书写状态 | 文档栏显示“保存中/已保存”，页面缩略图快速跳页 |
 | 套索选择 | 闭合区域选笔迹，删除/取消，进入撤销栈 |
 | 部分擦除 | 橡皮切断长笔画，保留两侧片段，可撤销 |
+| 形状笔 | 识别直线/箭头/矩形/椭圆/三角形并规整为普通笔迹 |
+| 激光笔 | 临时光晕轨迹，自动淡出，不写入 PDF |
+| 套索变换 | 拖动移动、Ctrl+D 复制、Delete 删除 |
+| 页面导出 | 当前页 PNG（含笔迹）与 SVG（底图+矢量笔迹） |
 | 跨设备唤起 | `vesselpdf://open|edit?...&target=android`、`/open` HTTPS landing 或短时效 `/edit` 签名链接，精确到 PDF 页码 |
 | 自托管更新 | 服务端扫描版本通道，客户端内更新横幅；也提供 GitHub Releases |
 | 可审计 | 架构契约、Wire Protocol、ADR、故障恢复矩阵全部在仓库内 |
@@ -194,7 +198,7 @@ CI 在 [.github/workflows/verify.yml](.github/workflows/verify.yml) 中执行同
 
 ## 状态
 
-当前 **MVP 0.4.42**：Flutter 客户端已覆盖连接、文档库、PDF 瓦片、压感书写、
+当前 **MVP 0.4.43**：Flutter 客户端已覆盖连接、文档库、PDF 瓦片、压感书写、
 橡皮/撤销、文本、CRDT 同步、跨设备按页打开、端侧预测自校准与自托管更新。
 
 已知限制：

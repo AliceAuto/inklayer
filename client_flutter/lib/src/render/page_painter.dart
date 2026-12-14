@@ -9,6 +9,7 @@ import 'package:flutter/widgets.dart';
 
 import '../core/geometry/coord_transformer.dart';
 import '../core/model/ink.dart';
+import '../core/model/laser.dart';
 import 'ink_page.dart';
 import 'tile_source.dart';
 
@@ -133,6 +134,9 @@ class InkOverlayPainter extends CustomPainter {
     this.eraserRadiusPx = 0,
     this.lassoPoints = const <Pt>[],
     this.selectedIds = const <String>{},
+    this.selectionOffset = const Pt(0, 0),
+    this.movingSelection = false,
+    this.laserTrails = const <LaserTrail>[],
   }) : super(repaint: repaint);
 
   final CoordTransformer transformer;
@@ -141,6 +145,11 @@ class InkOverlayPainter extends CustomPainter {
   final double eraserRadiusPx;
   final List<Pt> lassoPoints;
   final Set<String> selectedIds;
+
+  /// Canonical translation applied to selected strokes while dragging.
+  final Pt selectionOffset;
+  final bool movingSelection;
+  final List<LaserTrail> laserTrails;
 
   @override
   void paint(ui.Canvas canvas, Size size) {
@@ -155,6 +164,8 @@ class InkOverlayPainter extends CustomPainter {
       _drawStroke(canvas, stroke, 0.7);
       canvas.restore();
     }
+
+    _drawLaser(canvas, matrix);
 
     final predicted = ink.prediction;
     if (predicted != null && predicted.points.length >= 2) {
@@ -194,13 +205,22 @@ class InkOverlayPainter extends CustomPainter {
     if (selectedIds.isNotEmpty) {
       canvas.save();
       canvas.transform(_affineMatrix(matrix));
-      final paint = Paint()
-        ..style = PaintingStyle.fill
-        ..isAntiAlias = true
-        ..color = const ui.Color(0x332563eb);
-      for (final stroke in ink.strokes) {
-        if (selectedIds.contains(stroke.id)) {
-          canvas.drawPath(ink.pathFor(stroke), paint);
+      if (movingSelection) {
+        canvas.translate(selectionOffset.x, selectionOffset.y);
+        for (final stroke in ink.strokes) {
+          if (selectedIds.contains(stroke.id)) {
+            _drawStroke(canvas, stroke, 1);
+          }
+        }
+      } else {
+        final paint = Paint()
+          ..style = PaintingStyle.fill
+          ..isAntiAlias = true
+          ..color = const ui.Color(0x332563eb);
+        for (final stroke in ink.strokes) {
+          if (selectedIds.contains(stroke.id)) {
+            canvas.drawPath(ink.pathFor(stroke), paint);
+          }
         }
       }
       canvas.restore();
@@ -241,6 +261,53 @@ class InkOverlayPainter extends CustomPainter {
       }
     }
     canvas.restore();
+  }
+
+  void _drawLaser(ui.Canvas canvas, AffineMatrix matrix) {
+    if (laserTrails.isEmpty) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    for (final trail in laserTrails) {
+      final alpha = trail.alphaAt(now);
+      if (alpha <= 0 || trail.points.isEmpty) continue;
+      canvas.save();
+      canvas.transform(_affineMatrix(matrix));
+      final path = ui.Path();
+      final first = trail.points.first;
+      path.moveTo(first.x, first.y);
+      for (var index = 1; index < trail.points.length; index += 1) {
+        path.lineTo(trail.points[index].x, trail.points[index].y);
+      }
+      if (trail.points.length == 1) {
+        path.addOval(
+          ui.Rect.fromCircle(
+            center: ui.Offset(first.x, first.y),
+            radius: 1.6,
+          ),
+        );
+      }
+      canvas.drawPath(
+        path,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round
+          ..isAntiAlias = true
+          ..strokeWidth = math.max(6.0, trail.width * 3.4)
+          ..color = colorFromRgba(trail.color, 0.16 * alpha)
+          ..maskFilter = const ui.MaskFilter.blur(ui.BlurStyle.normal, 4),
+      );
+      canvas.drawPath(
+        path,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round
+          ..isAntiAlias = true
+          ..strokeWidth = trail.width
+          ..color = colorFromRgba(trail.color, alpha),
+      );
+      canvas.restore();
+    }
   }
 
   void _drawStroke(ui.Canvas canvas, Stroke stroke, double opacity) {

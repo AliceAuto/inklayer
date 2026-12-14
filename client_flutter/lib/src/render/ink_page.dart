@@ -97,6 +97,7 @@ class _PathSink implements PathSink {
 class InkPageModel extends ChangeNotifier {
   List<Stroke> _strokes = const <Stroke>[];
   List<TextAnnotation> _texts = const <TextAnnotation>[];
+  Set<String> _hiddenIds = const <String>{};
   final Map<String, ui.Path> _pathCache = <String, ui.Path>{};
   ActiveInk? _active;
   PredictedInk? _prediction;
@@ -119,6 +120,19 @@ class InkPageModel extends ChangeNotifier {
 
   Map<String, Stroke> get remoteLive => _remoteLive;
 
+  /// Strokes temporarily omitted from the committed picture, used while a
+  /// lasso selection is being dragged in the overlay.
+  Set<String> get hiddenIds => _hiddenIds;
+
+  void setHiddenStrokeIds(Set<String> ids) {
+    if (_hiddenIds.length == ids.length && _hiddenIds.containsAll(ids)) {
+      return;
+    }
+    _hiddenIds = Set<String>.unmodifiable(ids);
+    _invalidateStrokePicture();
+    notifyListeners();
+  }
+
   /// All committed ink recorded once in canonical space. Pan/zoom and active
   /// pen samples never rebuild this picture.
   ui.Picture get strokePicture {
@@ -128,6 +142,7 @@ class InkPageModel extends ChangeNotifier {
     final recorder = ui.PictureRecorder();
     final canvas = ui.Canvas(recorder);
     for (final stroke in _strokes) {
+      if (_hiddenIds.contains(stroke.id)) continue;
       canvas.drawPath(
         pathFor(stroke),
         ui.Paint()
@@ -152,6 +167,7 @@ class InkPageModel extends ChangeNotifier {
   void replaceSnapshot(List<Stroke> strokes, List<TextAnnotation> texts) {
     _strokes = List<Stroke>.unmodifiable(strokes);
     _texts = List<TextAnnotation>.unmodifiable(texts);
+    _hiddenIds = const <String>{};
     _pathCache.clear();
     _invalidateStrokePicture();
     notifyListeners();
@@ -172,6 +188,11 @@ class InkPageModel extends ChangeNotifier {
     _texts = List<TextAnnotation>.unmodifiable(
       _texts.where((text) => !ids.contains(text.id)),
     );
+    if (_hiddenIds.any(ids.contains)) {
+      _hiddenIds = Set<String>.unmodifiable(
+        _hiddenIds.where((id) => !ids.contains(id)),
+      );
+    }
     for (final id in ids) {
       _pathCache.remove(id);
     }

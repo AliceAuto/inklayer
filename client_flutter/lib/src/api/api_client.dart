@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
@@ -177,6 +178,48 @@ class ApiClient {
     );
     final decoded = _decodeJson(response, action: '加载文档清单');
     return DocManifest.fromJson(_asMap(decoded, action: '加载文档清单'));
+  }
+
+  /// Render one page (including baked ink) to PNG bytes.
+  ///
+  /// [crop] is `[x, y, width, height]` in canonical PDF points. The server
+  /// flushes pending ink first, so the result matches what has been committed
+  /// to the PDF.
+  Future<Uint8List> pagePng({
+    required String docId,
+    required int page,
+    required List<double> crop,
+    double scale = 2.0,
+    bool transparent = true,
+    bool includeInk = true,
+  }) async {
+    if (crop.length != 4 || crop[2] <= 0 || crop[3] <= 0) {
+      throw const ApiException('导出区域无效。');
+    }
+    final response = await _send(
+      () => _http.get(
+        _uri('/api/v1/docs/${Uri.encodeComponent(docId)}/crop', {
+          'page': '$page',
+          'rect': crop.map((value) => value.toStringAsFixed(3)).join(','),
+          'scale': scale.toStringAsFixed(2),
+          'format': 'png',
+          'ink': includeInk ? '1' : '0',
+          'bg': transparent ? 'transparent' : 'white',
+        }),
+        headers: _headers,
+      ),
+      action: '导出页面 PNG',
+      timeoutOverride: const Duration(seconds: 60),
+    );
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      final payload = _errorPayload(response);
+      throw ApiException(
+        _statusMessage(response.statusCode, '导出页面 PNG', payload.message),
+        statusCode: response.statusCode,
+        code: payload.code,
+      );
+    }
+    return response.bodyBytes;
   }
 
   /// Ask the server control plane to open a document on another device.

@@ -266,4 +266,34 @@ void main() {
     );
     client.close();
   });
+
+  test('pagePng 请求整页 crop 并返回原始 PNG 字节', () async {
+    late http.Request captured;
+    final client = ApiClient(
+      baseUrl: 'http://example.com',
+      token: 't',
+      httpClient: MockClient((request) async {
+        captured = request;
+        return http.Response.bytes(<int>[137, 80, 78, 71], 200);
+      }),
+    );
+
+    final bytes = await client.pagePng(
+      docId: 'd1',
+      page: 2,
+      crop: const <double>[10, 20, 300, 400],
+      scale: 2,
+    );
+
+    expect(bytes, <int>[137, 80, 78, 71]);
+    expect(captured.method, 'GET');
+    expect(captured.url.path, '/api/v1/docs/d1/crop');
+    expect(captured.url.queryParameters['page'], '2');
+    expect(captured.url.queryParameters['rect'], '10.000,20.000,300.000,400.000');
+    expect(captured.url.queryParameters['format'], 'png');
+    expect(captured.url.queryParameters['ink'], '1');
+    expect(captured.url.queryParameters['bg'], 'transparent');
+    expect(captured.headers['Authorization'], 'Bearer t');
+    client.close();
+  });
 }

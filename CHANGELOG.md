@@ -21,6 +21,18 @@
 - 系统菜单 / 拖放打开
 - 更多真实手写笔设备的延迟与掌压验收
 
+## [0.4.43] - 2026-12-14
+
+### Added
+
+- 形状笔（快捷键 S）：手绘后自动识别直线、箭头、矩形、椭圆、三角形并替换为规整笔迹；
+  未识别时保留原手绘，结果仍是普通钢笔笔画，可直接烘焙进 PDF。
+- 激光笔（快捷键 G）：本地临时光晕轨迹，自动淡出，不进入 CRDT/PDF。
+- 套索拖动移动：选中笔迹后直接拖动，提交为删除+插入并进入撤销栈；Ctrl+D 复制选中。
+- 当前页导出 PNG（含已烘焙笔迹）与 SVG（PDF 底图 + 矢量笔迹），桌面写入下载目录，
+  Android 写入应用外部目录。
+- 新增形状识别、SVG、激光淡出与导出 API 测试。
+
 ## [0.4.42] - 2026-12-14
 
 ### Added
@@ -213,7 +225,8 @@
 - 机器可读协议契约与架构决策记录。
 - 坐标变换、笔迹几何、同步与烘焙测试基线。
 
-[Unreleased]: https://github.com/AliceAuto/vessel-pdf/compare/v0.4.42...HEAD
+[Unreleased]: https://github.com/AliceAuto/vessel-pdf/compare/v0.4.43...HEAD
+[0.4.43]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.43
 [0.4.42]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.42
 [0.4.41]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.41
 [0.4.40]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.40

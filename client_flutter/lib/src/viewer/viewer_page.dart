@@ -15,6 +15,7 @@ import '../models/doc.dart';
 import '../platform/config_store.dart';
 import '../platform/device_identity.dart';
 import '../platform/ink_telemetry.dart';
+import '../platform/page_export.dart';
 import '../platform/prediction_settings.dart';
 import '../platform/updates.dart';
 import '../sync/sync_controller.dart';
@@ -61,6 +62,7 @@ class _ViewerPageState extends State<ViewerPage>
   DocManifest? _manifest;
   String? _error;
   bool _loading = true;
+  bool _exporting = false;
   String _author = 'device';
   final TextEditingController _pageInput = TextEditingController();
   final FocusNode _pageFocus = FocusNode();
@@ -179,6 +181,56 @@ class _ViewerPageState extends State<ViewerPage>
     super.dispose();
   }
 
+  Future<void> _exportPagePng() async {
+    final controller = _controller;
+    if (controller == null || _exporting) return;
+    setState(() => _exporting = true);
+    try {
+      final bytes = await controller.exportCurrentPagePng();
+      final file = await saveExportedPng(
+        docName: _DocumentBar._fileName(_manifest?.path ?? 'page'),
+        page: controller.pageIndex,
+        bytes: bytes,
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('已导出到 ${file.path}')),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('导出失败：$error')),
+      );
+    } finally {
+      if (mounted) setState(() => _exporting = false);
+    }
+  }
+
+  Future<void> _exportPageSvg() async {
+    final controller = _controller;
+    if (controller == null || _exporting) return;
+    setState(() => _exporting = true);
+    try {
+      final svg = await controller.exportCurrentPageSvg();
+      final file = await saveExportedSvg(
+        docName: _DocumentBar._fileName(_manifest?.path ?? 'page'),
+        page: controller.pageIndex,
+        svg: svg,
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('已导出到 ${file.path}')),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('导出失败：$error')),
+      );
+    } finally {
+      if (mounted) setState(() => _exporting = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final controller = _controller;
@@ -199,6 +251,9 @@ class _ViewerPageState extends State<ViewerPage>
             pageFocus: _pageFocus,
             onPageSubmitted: _submitPage,
             onClose: widget.onClose,
+            onExportPng: _exportPagePng,
+            onExportSvg: _exportPageSvg,
+            exporting: _exporting,
           ),
           Expanded(
             child: DecoratedBox(
@@ -408,6 +463,10 @@ class _ViewerPageState extends State<ViewerPage>
       controller.togglePredictionDebug();
       return KeyEventResult.handled;
     }
+    if (ctrl && key == LogicalKeyboardKey.keyD) {
+      controller.duplicateSelection();
+      return KeyEventResult.handled;
+    }
     if (ctrl) return KeyEventResult.ignored;
     if (key == LogicalKeyboardKey.keyP) {
       controller.setTool(ViewerTool.pen);
@@ -415,6 +474,10 @@ class _ViewerPageState extends State<ViewerPage>
       controller.setTool(ViewerTool.highlighter);
     } else if (key == LogicalKeyboardKey.keyM) {
       controller.setTool(ViewerTool.marker);
+    } else if (key == LogicalKeyboardKey.keyS) {
+      controller.setTool(ViewerTool.shape);
+    } else if (key == LogicalKeyboardKey.keyG) {
+      controller.setTool(ViewerTool.laser);
     } else if (key == LogicalKeyboardKey.keyE) {
       controller.setTool(ViewerTool.eraser);
     } else if (key == LogicalKeyboardKey.keyL) {
@@ -459,6 +522,9 @@ class _DocumentBar extends StatelessWidget {
     required this.pageFocus,
     required this.onPageSubmitted,
     this.onClose,
+    this.onExportPng,
+    this.onExportSvg,
+    this.exporting = false,
   });
 
   final DocManifest? manifest;
@@ -467,6 +533,9 @@ class _DocumentBar extends StatelessWidget {
   final FocusNode pageFocus;
   final VoidCallback onPageSubmitted;
   final VoidCallback? onClose;
+  final VoidCallback? onExportPng;
+  final VoidCallback? onExportSvg;
+  final bool exporting;
 
   @override
   Widget build(BuildContext context) {
@@ -588,6 +657,34 @@ class _DocumentBar extends StatelessWidget {
                 icon: const Icon(Icons.grid_view_rounded, size: 18),
               ),
             ],
+            PopupMenuButton<String>(
+              enabled: !exporting && onExportPng != null,
+              tooltip: '导出当前页',
+              onSelected: (value) {
+                if (value == 'png') {
+                  onExportPng?.call();
+                } else if (value == 'svg') {
+                  onExportSvg?.call();
+                }
+              },
+              itemBuilder: (context) => const <PopupMenuEntry<String>>[
+                PopupMenuItem<String>(
+                  value: 'png',
+                  child: Text('导出 PNG（含笔迹）'),
+                ),
+                PopupMenuItem<String>(
+                  value: 'svg',
+                  child: Text('导出 SVG（矢量笔迹）'),
+                ),
+              ],
+              icon: exporting
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.download_rounded, size: 18),
+            ),
             const SizedBox(width: 8),
             if (controller!.readOnly)
               const _ReadOnlyPill()
@@ -957,6 +1054,18 @@ class _ToolDock extends StatelessWidget {
                 ),
                 _ToolButton(
                   controller: controller,
+                  tool: ViewerTool.shape,
+                  icon: Icons.category_rounded,
+                  label: '形状 (S)',
+                ),
+                _ToolButton(
+                  controller: controller,
+                  tool: ViewerTool.laser,
+                  icon: Icons.flare_rounded,
+                  label: '激光 (G)',
+                ),
+                _ToolButton(
+                  controller: controller,
                   tool: ViewerTool.eraser,
                   icon: Icons.cleaning_services_rounded,
                   label: '橡皮 (E)',
@@ -992,6 +1101,12 @@ class _ToolDock extends StatelessWidget {
                   onPressed: controller.canUndo ? controller.undo : null,
                   icon: const Icon(Icons.undo_rounded, size: 20),
                 ),
+                if (controller.hasSelection)
+                  IconButton(
+                    tooltip: '复制选中 (Ctrl+D)',
+                    onPressed: controller.duplicateSelection,
+                    icon: const Icon(Icons.copy_all_rounded, size: 20),
+                  ),
                 if (controller.hasSelection)
                   IconButton(
                     tooltip: '删除选中 (Delete)',
@@ -1099,6 +1214,8 @@ class _ToolDock extends StatelessWidget {
             ViewerTool.pen => '钢笔设置',
             ViewerTool.highlighter => '荧光笔设置',
             ViewerTool.marker => '马克笔设置',
+            ViewerTool.shape => '形状笔设置',
+            ViewerTool.laser => '激光笔设置',
             ViewerTool.eraser => '橡皮设置',
             ViewerTool.lasso => '套索',
           }),
@@ -1166,6 +1283,12 @@ class _ToolDock extends StatelessWidget {
                   case ViewerTool.pen:
                     controller.brushes.penWidth = width;
                     controller.brushes.penColor = color;
+                  case ViewerTool.shape:
+                    controller.brushes.penWidth = width;
+                    controller.brushes.penColor = color;
+                  case ViewerTool.laser:
+                    controller.brushes.laserWidth = width;
+                    controller.brushes.laserColor = color;
                   case ViewerTool.highlighter:
                     controller.brushes.highlighterWidth = width;
                     controller.brushes.highlighterColor = color;
