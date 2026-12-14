@@ -50,7 +50,8 @@ flowchart LR
   OB -.->|轮询 ink_rev / 重载| API
   OB -.->|读同一文件| PDF
   FL -->|导出 PNG / SVG| API
-  LINK -->|打开| OB
+  LINK -->|vesselpdf:// 或 /open| FL
+  LINK -->|vesselpdf:// 或 /open| WEB
   REL -->|版本清单| API
 ```
 
