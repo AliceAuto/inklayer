@@ -17,6 +17,24 @@ Vessel PDF 的核心是一个 **local-first 的 PDF 手写与批注引擎**，�
 - **Android / PC / Web 都是服务端下的对等接入端**，不是服务端旁边的另一个“端”；
 - **Obsidian 插件是 PC 侧的阅读/控制适配器**，不是第三层；它直接读取同一路径 PDF，同时向服务端发 `control/open`。
 
+### 插件端的定位：绑定管理器 + 编辑历史客户端
+
+![本地 PDF 与服务端编辑资源的绑定](assets/architecture-plugin-binding.png)
+
+按资源职责，插件不是“刷新器”，而是**绑定管理器**：
+
+- 本地 PDF 是宿主资源，只保存页面和烘焙后的外观，不能保存可编辑笔迹历史；
+- 服务端用 `doc_id` 保存 `crdt_snapshots`（可编辑笔迹状态/历史）；
+- 插件负责：
+  1. `path → by-path → doc_id` 绑定；
+  2. 用 `doc_id` 拉取笔迹历史 / CRDT 状态；
+  3. 把笔迹覆盖到 Obsidian 的 PDF 页面上编辑；
+  4. 把变更写回服务端，由服务端烘焙 PDF，再刷新本地视图。
+
+**当前实现边界**：插件已完成 1 的查询、PDF 刷新和唤起；完整的笔迹历史拉取、
+覆盖渲染与 Obsidian 内编辑尚未实现。现有 `GET /api/v1/docs/{doc_id}/strokes`
+只返回笔画元数据（点数、bbox），不返回完整点序列，不能直接用于覆盖编辑。
+
 ### 协议视角
 
 ![Vessel PDF 各接入端与协议](assets/architecture-clients.png)

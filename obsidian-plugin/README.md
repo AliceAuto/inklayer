@@ -24,6 +24,26 @@
    - **Poll seconds**：默认 2 秒
    - **Refresh mode**：自动 / 手动
 
+## 插件在资源绑定中的定位
+
+本地 PDF 是**宿主资源**：它保存页面和烘焙后的外观，但不能保存可编辑的笔迹历史。
+真正的可编辑笔迹状态在服务端的 `crdt_snapshots` 里，以 `doc_id` 为键。
+
+因此插件的目标角色不是单纯的“PDF 刷新器”，而是**本地资源与服务端资源的绑定管理器**：
+
+1. 用 `path → /api/v1/docs/by-path → doc_id` 建立绑定；
+2. 用 `doc_id` 从服务端拉取笔迹历史 / CRDT 状态；
+3. 把笔迹覆盖到 Obsidian 的 PDF 页面上进行编辑；
+4. 把变更写回服务端；服务端烘焙 PDF 后，再刷新本地视图。
+
+当前实现边界：
+
+- ✅ `by-path` 解析 `doc_id`；
+- ✅ 轮询 `ink_rev` 并刷新内置 PDF；
+- ✅ `control/open` 唤起 Android / PC；
+- ○ 完整笔画历史拉取（现有 `/strokes` 只有元数据）；
+- ○ Obsidian 内覆盖渲染与笔迹编辑。
+
 ## 功能
 
 - 低频轮询文档元数据；`ink_rev` 变化时请求 Obsidian 重新加载当前 PDF。
