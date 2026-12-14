@@ -4,6 +4,95 @@ Vessel PDF 的核心是一个 **local-first 的 PDF 手写与批注引擎**，�
 也不是 Obsidian 专属插件。仓库里的 Flutter 客户端、Tauri/Web 客户端和 Obsidian 插件
 都是这个引擎的参考实现或集成示例。
 
+## 架构图
+
+```mermaid
+flowchart LR
+  subgraph HOST["宿主 / 共享存储"]
+    PDF[("PDF 文件<br/>vault 或 NAS")]
+    DB[("index.db<br/>docs / pages<br/>crdt_snapshots<br/>baked_strokes / bake_txn")]
+    REL[("releases/<br/>latest-flutter.json")]
+  end
+
+  subgraph SERVER["Vessel PDF 服务端（单写入者）"]
+    API["HTTP API<br/>manifest / tiles / crop"]
+    RP["RenderPool<br/>pdfium 瓦片 / 裁剪"]
+    HUB["SyncHub<br/>Yjs Doc + WS 广播"]
+    BAKER["PDF Baker<br/>增量写 Polygon / FreeText / AP"]
+    SESS["Edit Session<br/>lease / heartbeat / flush"]
+    CTRL["Control Hub<br/>在线设备 + 5 分钟队列"]
+    LINK["Link Service<br/>vesselpdf:// + /open /edit"]
+  end
+
+  subgraph CLIENT["客户端 / 集成"]
+    FL["Flutter<br/>Windows / Android"]
+    WEB["Tauri / Web 对照客户端"]
+    OB["Obsidian 插件<br/>刷新 + 唤起"]
+    CLI["脚本 / 深链"]
+  end
+
+  PDF -->|读页| RP
+  RP -->|tiles / crops| API
+  API <-->|manifest + 页面图像| FL
+  API <-->|manifest + 页面图像| WEB
+  FL <-->|CRDT / live / doc event| HUB
+  WEB <-->|CRDT / live / doc event| HUB
+  HUB <-->|hydrate / snapshot| DB
+  HUB -->|3s 防抖| BAKER
+  BAKER -->|增量写回| PDF
+  BAKER -->|ink_rev + 烘焙账本| DB
+  SESS <-->|flush / end| BAKER
+  API -->|by-path → doc_id| DB
+  OB -->|control/open| CTRL
+  CLI -->|control/open| CTRL
+  CTRL -->|open doc@page| FL
+  CTRL -->|open doc@page| WEB
+  OB -.->|轮询 ink_rev / 重载| API
+  OB -.->|读同一文件| PDF
+  FL -->|导出 PNG / SVG| API
+  LINK -->|打开| OB
+  REL -->|版本清单| API
+```
+
+三条平面：
+
+- **资源面**：PDF 留在宿主/共享存储，服务端就地读写，不复制进对象存储。
+- **数据面**：页面图像走 HTTP，笔迹走 CRDT WebSocket，服务端是唯一 PDF 写入者。
+- **控制面**：只传 `doc_id + page + intent`，负责唤起在线设备；不搬运 PDF。
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant C1 as 客户端 A
+  participant S as SyncHub / API
+  participant B as PDF Baker
+  participant P as 磁盘 PDF
+  participant C2 as 客户端 B
+  participant O as Obsidian 插件
+
+  C1->>S: WS CRDT update + live ink
+  S->>S: 合并 Yjs Doc
+  S-->>C2: 实时广播 live / update
+  S->>B: 3s 防抖触发 bake
+  B->>P: 增量追加 annot / AP / xref
+  B->>S: 保存 crdt_snapshot，ink_rev++
+  S-->>C1: DOC_EVENT bake_completed
+  S-->>C2: DOC_EVENT bake_completed
+  O->>S: 轮询 manifest / ink_rev
+  O->>P: 重新读取同一个 PDF
+```
+
+```mermaid
+flowchart LR
+  P["本地 PDF"] -->|读取、内容指纹或 /Info /InkLayerDocId| D["doc_id"]
+  PATH["路径 / by-path"] --> D
+  D --> DOCS["docs"]
+  D --> PAGES["pages"]
+  D --> SNAP["crdt_snapshots"]
+  D --> BAKED["baked_strokes"]
+  P -.->|首次烘焙写入 /Info /InkLayerDocId| D
+```
+
 ## 引擎负责什么
 
 | 能力 | 说明 |
