@@ -31,6 +31,7 @@ const DEFAULTS = {
   token: "dev",
   pollSeconds: 2,
   refreshMode: "auto",
+  bindings: {},
 };
 
 // The control plane only understands concrete kinds, so the "mobile" tier
@@ -98,11 +99,24 @@ class VesselPdfSyncPlugin extends Plugin {
     // view -> header action element, so the button can be removed on unload.
     this.remoteButtons = new Map();
 
+    if (!this.settings.bindings || typeof this.settings.bindings !== "object") {
+      this.settings.bindings = {};
+    }
     this.addSettingTab(new VesselPdfSyncSettingTab(this.app, this));
     this.addCommand({
       id: "refresh-active-pdf",
       name: "刷新当前 PDF",
       callback: () => this.tick(true),
+    });
+    this.addCommand({
+      id: "upload-managed-pdf",
+      name: "上传当前 PDF 到 Vessel PDF 托管副本",
+      callback: () => this.uploadCurrentPdf(),
+    });
+    this.addCommand({
+      id: "download-managed-pdf",
+      name: "下载服务端烘焙后的 PDF 并替换本地",
+      callback: () => this.downloadCurrentPdf(),
     });
     this.addCommand({
       id: "reload-target",
@@ -181,6 +195,110 @@ class VesselPdfSyncPlugin extends Plugin {
       return null;
     }
     return { leaf, view, file };
+  }
+
+  bindingFor(file) {
+    return this.settings.bindings[file.path] || null;
+  }
+
+  async rememberBinding(file, docId, inkRev) {
+    this.settings.bindings[file.path] = {
+      docId,
+      inkRev: Number(inkRev) || 0,
+      updatedAt: Date.now(),
+    };
+    await this.saveData(this.settings);
+  }
+
+  async uploadCurrentPdf() {
+    const pdf = this.activePdf();
+    if (!pdf) {
+      new Notice("Vessel PDF：请先打开一个 PDF");
+      return;
+    }
+    const file = pdf.file;
+    try {
+      new Notice("Vessel PDF：正在上传 PDF…");
+      const bytes = await this.app.vault.adapter.readBinary(file.path);
+      const base = trimUrl(this.settings.serverUrl);
+      const response = await withTimeout(
+        requestUrl({
+          url: `${base}/api/v1/docs/import?name=${encodeURIComponent(file.name)}`,
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${this.settings.token}`,
+            "Content-Type": "application/pdf",
+          },
+          body: bytes,
+          throw: false,
+        }),
+        120000,
+        "上传 PDF",
+      );
+      if (response.status !== 200) {
+        const detail = response.json && response.json.error && response.json.error.message;
+        throw new Error(detail || `HTTP ${response.status}`);
+      }
+      const doc = response.json || {};
+      if (!doc.doc_id) throw new Error("服务端未返回 doc_id");
+      await this.rememberBinding(file, doc.doc_id, doc.ink_rev);
+      this.target = null;
+      new Notice(`Vessel PDF：已绑定托管副本 ${doc.doc_id.slice(0, 12)}…`);
+    } catch (error) {
+      new Notice(`Vessel PDF 上传失败：${describeError(error)}`, 8000);
+    }
+  }
+
+  async downloadCurrentPdf() {
+    const pdf = this.activePdf();
+    if (!pdf) {
+      new Notice("Vessel PDF：请先打开一个 PDF");
+      return;
+    }
+    const file = pdf.file;
+    try {
+      const docId = await this.resolveDocId(file);
+      const base = trimUrl(this.settings.serverUrl);
+      new Notice("Vessel PDF：正在下载烘焙后的 PDF…");
+      const response = await withTimeout(
+        requestUrl({
+          url: `${base}/api/v1/docs/${encodeURIComponent(docId)}/download`,
+          method: "GET",
+          headers: { Authorization: `Bearer ${this.settings.token}` },
+          throw: false,
+        }),
+        120000,
+        "下载 PDF",
+      );
+      if (response.status !== 200) {
+        const detail = response.json && response.json.error && response.json.error.message;
+        throw new Error(detail || `HTTP ${response.status}`);
+      }
+      const data = response.arrayBuffer;
+      if (!data || data.byteLength === 0) throw new Error("下载内容为空");
+      const adapter = this.app.vault.adapter;
+      const tempPath = `${file.path}.vessel-tmp`;
+      await adapter.writeBinary(tempPath, data);
+      if (typeof adapter.rename === "function") {
+        await adapter.rename(tempPath, file.path);
+      } else {
+        await adapter.writeBinary(file.path, data);
+        await adapter.remove(tempPath).catch(() => {});
+      }
+      const inkRev = Number(response.headers && response.headers["x-ink-rev"]);
+      await this.rememberBinding(file, docId, inkRev);
+      this.target = {
+        leaf: pdf.leaf,
+        view: pdf.view,
+        file,
+        docId,
+        lastRev: inkRev,
+      };
+      await this.refreshPdf(this.target);
+      new Notice("Vessel PDF：本地 PDF 已替换为服务端烘焙版本");
+    } catch (error) {
+      new Notice(`Vessel PDF 下载失败：${describeError(error)}`, 8000);
+    }
   }
 
   absolutePath(file) {
@@ -271,6 +389,8 @@ class VesselPdfSyncPlugin extends Plugin {
     ) {
       return this.target.docId;
     }
+    const binding = this.settings.bindings[file.path];
+    if (binding && binding.docId) return binding.docId;
     const path = this.absolutePath(file);
     const base = trimUrl(this.settings.serverUrl);
     const response = await withTimeout(

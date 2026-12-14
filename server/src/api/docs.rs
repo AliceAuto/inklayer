@@ -2,7 +2,10 @@ use crate::doc_index::{self, DocRow};
 use crate::error::ApiError;
 use crate::pdf::geometry::{extract_pages, page_box_sig};
 use crate::state::AppState;
+use axum::body::{Body, Bytes};
 use axum::extract::{Path, Query, State};
+use axum::http::{header, HeaderValue, StatusCode};
+use axum::response::Response;
 use axum::Json;
 use lopdf::Document;
 use serde::Deserialize;
@@ -26,6 +29,14 @@ pub struct PathQuery {
 #[derive(Debug, Deserialize)]
 pub struct FlushQuery {
     pub wait: Option<u8>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ImportQuery {
+    /// Original filename, currently advisory; the managed file is named by doc_id.
+    pub name: Option<String>,
+    /// Replace an existing managed PDF with the same doc_id (external revision).
+    pub replace: Option<u8>,
 }
 
 pub async fn list(
@@ -131,6 +142,118 @@ pub async fn by_path(
         .map_err(|error| ApiError::BadRequest(error.to_string()))?;
     let row = doc_index::upsert_doc(&state.pool, &inspected).await?;
     Ok(Json(doc_detail(&row)))
+}
+
+/// Import a PDF into server-managed storage.
+///
+/// The uploaded bytes live under `INKLAYER_DATA_DIR/managed/<doc_id>.pdf`, so
+/// the server no longer needs filesystem access to the original vault path.
+/// This is the OneNote-style managed-copy counterpart to `by-path`.
+pub async fn import(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<ImportQuery>,
+    body: Bytes,
+) -> Result<Json<Value>, ApiError> {
+    let size = body.len() as u64;
+    if size == 0 {
+        return Err(ApiError::BadRequest("uploaded PDF is empty".to_string()));
+    }
+    if size > state.config.max_file_bytes {
+        return Err(ApiError::BadRequest(format!(
+            "uploaded PDF exceeds max_file_bytes ({})",
+            state.config.max_file_bytes
+        )));
+    }
+    if !body.starts_with(b"%PDF-") {
+        return Err(ApiError::BadRequest(
+            "uploaded bytes are not a PDF".to_string(),
+        ));
+    }
+
+    let managed = state.config.data_dir.join("managed");
+    tokio::fs::create_dir_all(&managed)
+        .await
+        .map_err(|error| ApiError::Internal(error.into()))?;
+    let temp = managed.join(format!("upload-{}.pdf", uuid::Uuid::new_v4()));
+    tokio::fs::write(&temp, &body)
+        .await
+        .map_err(|error| ApiError::Internal(error.into()))?;
+
+    let inspected = match doc_index::inspect_file(&temp, state.config.max_file_bytes) {
+        Ok(value) => value,
+        Err(error) => {
+            let _ = tokio::fs::remove_file(&temp).await;
+            return Err(ApiError::BadRequest(error.to_string()));
+        }
+    };
+    let target = managed.join(format!("{}.pdf", inspected.doc_id));
+    let existing = doc_index::get_doc(&state.pool, &inspected.doc_id).await?;
+    let replace = query.replace.unwrap_or(0) != 0;
+    if existing.is_some() && !replace {
+        let _ = tokio::fs::remove_file(&temp).await;
+        let row = existing.expect("checked above");
+        return Ok(Json(doc_detail(&row)));
+    }
+    if target.exists() {
+        tokio::fs::remove_file(&target)
+            .await
+            .map_err(|error| ApiError::Internal(error.into()))?;
+    }
+    tokio::fs::rename(&temp, &target)
+        .await
+        .map_err(|error| ApiError::Internal(error.into()))?;
+
+    let canonical = tokio::fs::canonicalize(&target)
+        .await
+        .map_err(|error| ApiError::Internal(error.into()))?;
+    let inspected = doc_index::InspectedFile {
+        path: canonical,
+        ..inspected
+    };
+    let row = doc_index::upsert_doc(&state.pool, &inspected).await?;
+    tracing::info!(
+        doc_id = %row.doc_id,
+        bytes = size,
+        name = query.name.as_deref().unwrap_or(""),
+        "imported managed PDF"
+    );
+    Ok(Json(doc_detail(&row)))
+}
+
+/// Download the current baked PDF, flushing pending CRDT edits first.
+pub async fn download(
+    State(state): State<Arc<AppState>>,
+    Path(doc_id): Path<String>,
+) -> Result<Response, ApiError> {
+    let _ = tokio::time::timeout(Duration::from_secs(6), state.hub.flush(&doc_id, true)).await;
+    let row = load_row(&state, &doc_id).await?;
+    let bytes = tokio::fs::read(&row.path)
+        .await
+        .map_err(|error| ApiError::NotFound(error.to_string()))?;
+    let file_name = std::path::Path::new(&row.path)
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("document.pdf")
+        .replace('"', "_");
+    let mut response = Response::new(Body::from(bytes));
+    *response.status_mut() = StatusCode::OK;
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/pdf"),
+    );
+    headers.insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_str(&format!("attachment; filename=\"{file_name}\""))
+            .unwrap_or_else(|_| HeaderValue::from_static("attachment")),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(
+        "x-ink-rev",
+        HeaderValue::from_str(&row.ink_rev.to_string())
+            .unwrap_or_else(|_| HeaderValue::from_static("0")),
+    );
+    Ok(response)
 }
 
 pub async fn flush(

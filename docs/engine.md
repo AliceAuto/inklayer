@@ -165,6 +165,7 @@ flowchart LR
 | `WS /api/v1/docs/{id}/ws` | `inklayer.v1` CRDT 同步、实时笔迹、文档事件 |
 | `POST /api/v1/control/open` | 指定 `doc_id`、页码、目标设备唤起客户端 |
 | 编辑会话 | HTTP begin/heartbeat/end(flush)、租约与快照复用；完整 Wire/控制状态仍在设计，见 [edit-session-protocol.md](edit-session-protocol.md) |
+| 托管副本 | `POST /api/v1/docs/import` 上传 PDF；`GET /api/v1/docs/{id}/download` 下载烘焙后的 PDF |
 | `vesselpdf://` | 系统级深链（`inklayer://` 兼容） |
 | PDF 注释 | `/NM inklayer_v1_<uuidv7>`、`/AP` 外观流，任何阅读器可读 |
 
@@ -323,8 +324,14 @@ POST /api/v1/control/open
 | PDF 位置 | 原路径，服务端直接读写 | 服务端 data 目录保存副本 |
 | 本地文件 | 服务端烘焙后原地变化 | 插件下载后替换 |
 | 服务端是否需要读宿主路径 | 需要 | 不需要 |
-| 上传/下载 API | 无 | 需要新增 |
+| 上传/下载 API | 已实现 `import` / `download` | 同左 |
 | 适合 | 同一台机器/NAS | 跨机、移动端、集中托管 |
 
-当前代码只实现共享路径模式；**没有上传、下载、原子替换和回传循环抑制**。
+当前代码已实现**最小托管副本接口**：
+
+- `POST /api/v1/docs/import`：把 PDF 写入 `INKLAYER_DATA_DIR/managed/<doc_id>.pdf` 并索引；
+- `GET /api/v1/docs/{id}/download`：flush 后返回当前烘焙 PDF；
+- Obsidian 插件命令：上传当前 PDF、下载烘焙后的 PDF 并替换本地。
+
+仍未实现：目录自动监听上传、原子替换冲突策略、回传循环抑制、托管副本配额/回收。
 `/api/v1/docs/by-path` 只做宿主路径解析，不能替代上传接口。

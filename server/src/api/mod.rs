@@ -9,7 +9,7 @@ pub mod tiles;
 
 use crate::error::ApiError;
 use crate::state::{token_eq, AppState};
-use axum::extract::{Request, State};
+use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::{header, HeaderValue};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -28,6 +28,13 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/v1/docs", get(docs::list))
         .route("/api/v1/docs/scan", axum::routing::post(docs::scan))
         .route("/api/v1/docs/by-path", get(docs::by_path))
+        .route(
+            "/api/v1/docs/import",
+            post(docs::import).layer(DefaultBodyLimit::max(
+                state.config.max_file_bytes.min(usize::MAX as u64) as usize,
+            )),
+        )
+        .route("/api/v1/docs/{doc_id}/download", get(docs::download))
         .route("/api/v1/docs/{doc_id}", get(docs::get))
         .route("/api/v1/docs/{doc_id}/manifest", get(docs::manifest))
         .route("/api/v1/docs/{doc_id}/strokes", get(docs::strokes))
