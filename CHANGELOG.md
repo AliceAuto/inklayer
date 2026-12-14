@@ -21,6 +21,15 @@
 - 系统菜单 / 拖放打开
 - 更多真实手写笔设备的延迟与掌压验收
 
+## [0.4.44] - 2026-12-14
+
+### Added
+
+- 套索变换：选中后可放大/缩小 10%、顺时针旋转 90°，围绕选区中心提交并进入撤销栈。
+- 压感曲线：钢笔/形状笔设置中提供柔和、线性、硬朗三档，采样压力在进入 CRDT 前映射；
+  设置持久化到本机，影响屏幕笔迹和 PDF 烘焙。
+- 新增压感曲线与缩放/旋转的纯几何测试。
+
 ## [0.4.43] - 2026-12-14
 
 ### Added
@@ -225,7 +234,8 @@
 - 机器可读协议契约与架构决策记录。
 - 坐标变换、笔迹几何、同步与烘焙测试基线。
 
-[Unreleased]: https://github.com/AliceAuto/vessel-pdf/compare/v0.4.43...HEAD
+[Unreleased]: https://github.com/AliceAuto/vessel-pdf/compare/v0.4.44...HEAD
+[0.4.44]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.44
 [0.4.43]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.43
 [0.4.42]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.42
 [0.4.41]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.41

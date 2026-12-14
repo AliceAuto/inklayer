@@ -21,6 +21,7 @@ import '../core/gestures/ink_predictor.dart';
 import '../core/gestures/prediction_tuner.dart';
 import '../core/model/ink.dart';
 import '../core/model/laser.dart';
+import '../core/model/pressure_curve.dart';
 import '../core/sync/wire.dart';
 import '../export/page_svg.dart';
 import '../models/doc.dart';
@@ -51,6 +52,7 @@ class BrushSettings {
     this.highlighterColor = 0xffd400ff,
     this.markerColor = 0x2563ebff,
     this.laserColor = 0xff3b30ff,
+    this.pressureCurve = PressureCurve.linear,
   });
 
   double penWidth;
@@ -62,6 +64,7 @@ class BrushSettings {
   int highlighterColor;
   int markerColor;
   int laserColor;
+  PressureCurve pressureCurve;
 
   double widthFor(ViewerTool tool) => switch (tool) {
     ViewerTool.pen || ViewerTool.shape => penWidth,
@@ -298,6 +301,12 @@ class ViewerController extends ChangeNotifier {
   /// Called after brush width/color fields are edited in the settings dialog.
   void refreshBrushSettings() => notifyListeners();
 
+  void setPressureCurve(PressureCurve curve) {
+    if (brushes.pressureCurve == curve) return;
+    brushes.pressureCurve = curve;
+    notifyListeners();
+  }
+
   bool get predictionDebug => _predictionDebug;
 
   bool get predictionVisible => ink.prediction != null;
@@ -518,6 +527,113 @@ class ViewerController extends ChangeNotifier {
       _schedulePersist();
     } catch (error) {
       _error = '复制选中笔迹失败：$error';
+    }
+    notifyListeners();
+  }
+
+  /// Scale the current selection around its combined bbox center.
+  void scaleSelection(double factor) {
+    if (readOnly || _selectedIds.isEmpty || !factor.isFinite) return;
+    if (factor <= 0) return;
+    final center = _selectionCenter();
+    if (center == null) return;
+    _applySelectionTransform(
+      (stroke, id) => scaleStroke(
+        stroke: stroke,
+        id: id,
+        factor: factor,
+        centerX: center.x,
+        centerY: center.y,
+      ),
+    );
+  }
+
+  /// Rotate the current selection around its combined bbox center. Positive
+  /// radians are counter-clockwise in canonical/PDF space; the UI passes a
+  /// negative angle for a clockwise turn.
+  void rotateSelection(double radians) {
+    if (readOnly || _selectedIds.isEmpty || !radians.isFinite) return;
+    final center = _selectionCenter();
+    if (center == null) return;
+    _applySelectionTransform(
+      (stroke, id) => rotateStroke(
+        stroke: stroke,
+        id: id,
+        radians: radians,
+        centerX: center.x,
+        centerY: center.y,
+      ),
+    );
+  }
+
+  Pt? _selectionCenter() {
+    var minX = double.infinity;
+    var minY = double.infinity;
+    var maxX = double.negativeInfinity;
+    var maxY = double.negativeInfinity;
+    for (final stroke in ink.strokes) {
+      if (!_selectedIds.contains(stroke.id) || stroke.bbox.length != 4) {
+        continue;
+      }
+      minX = math.min(minX, stroke.bbox[0]);
+      minY = math.min(minY, stroke.bbox[1]);
+      maxX = math.max(maxX, stroke.bbox[2]);
+      maxY = math.max(maxY, stroke.bbox[3]);
+    }
+    if (!minX.isFinite || !minY.isFinite) return null;
+    return Pt((minX + maxX) / 2, (minY + maxY) / 2);
+  }
+
+  void _applySelectionTransform(
+    Stroke Function(Stroke stroke, String id) build,
+  ) {
+    final store = _store;
+    if (store == null) return;
+    final originals = <Stroke>[
+      for (final stroke in ink.strokes)
+        if (_selectedIds.contains(stroke.id)) stroke,
+    ];
+    if (originals.isEmpty) return;
+    final transformed = <Stroke>[
+      for (final stroke in originals) build(stroke, const Uuid().v7()),
+    ];
+    _resetSelectionMove();
+    try {
+      final originalIds = <String>[for (final stroke in originals) stroke.id];
+      final update = store.deleteIds(ids: originalIds);
+      _sync?.sendLocalUpdate(update);
+      for (final stroke in transformed) {
+        final insert = store.insertStroke(
+          stroke: StrokeView(
+            id: stroke.id,
+            page: stroke.page,
+            tool: stroke.tool.code,
+            color: stroke.color,
+            width: stroke.width,
+            points: encodePoints(stroke.points),
+            bbox: Float32List.fromList(stroke.bbox),
+            created: stroke.created,
+            author: stroke.author,
+          ),
+        );
+        _sync?.sendLocalUpdate(insert);
+      }
+      _undoStack.add(
+        UndoEntry(
+          added: <String>[for (final stroke in transformed) stroke.id],
+          deleted: originalIds,
+        ),
+      );
+      ink.removeIds(originalIds.toSet());
+      for (final stroke in transformed) {
+        ink.addStroke(stroke);
+      }
+      _selectedIds
+        ..clear()
+        ..addAll(transformed.map((stroke) => stroke.id));
+      _schedulePersist();
+    } catch (error) {
+      _error = '变换选中笔迹失败：$error';
     }
     notifyListeners();
   }
@@ -1616,6 +1732,7 @@ class ViewerController extends ChangeNotifier {
     } else if (isTouch) {
       pressure = event.pressure > 0 ? event.pressure : 0.5;
     }
+    pressure = brushes.pressureCurve.apply(pressure);
     final elapsed = DateTime.now().millisecondsSinceEpoch - _strokeStartedAt;
     return InkPoint(
       x: quantize(canonical.x),

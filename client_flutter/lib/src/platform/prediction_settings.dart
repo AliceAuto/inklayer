@@ -3,9 +3,12 @@ library;
 
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../core/model/pressure_curve.dart';
+
 class PredictionSettings {
   static const String gainKey = 'inklayer:prediction-gain';
   static const String telemetryKey = 'inklayer:prediction-telemetry';
+  static const String pressureCurveKey = 'inklayer:pressure-curve';
   static const double defaultGain = 1.0;
 
   static Future<double> loadGain() async {
@@ -37,6 +40,24 @@ class PredictionSettings {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setDouble(gainKey, value.clamp(0.5, 2.0));
+    } catch (_) {
+      // A settings write must never break drawing.
+    }
+  }
+
+  static Future<PressureCurve> loadPressureCurve() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return PressureCurve.fromId(prefs.getString(pressureCurveKey));
+    } catch (_) {
+      return PressureCurve.linear;
+    }
+  }
+
+  static Future<void> savePressureCurve(PressureCurve curve) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(pressureCurveKey, curve.id);
     } catch (_) {
       // A settings write must never break drawing.
     }

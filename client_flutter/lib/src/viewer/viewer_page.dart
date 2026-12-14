@@ -2,6 +2,7 @@
 library;
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
@@ -11,6 +12,7 @@ import 'package:material_ui/material_ui.dart';
 import '../api/api_client.dart';
 import '../core/geometry/coord_transformer.dart';
 import '../core/model/ink.dart';
+import '../core/model/pressure_curve.dart';
 import '../models/doc.dart';
 import '../platform/config_store.dart';
 import '../platform/device_identity.dart';
@@ -115,6 +117,7 @@ class _ViewerPageState extends State<ViewerPage>
         readOnly: widget.readOnly,
       );
       controller.setPredictionGain(await PredictionSettings.loadGain());
+      controller.setPressureCurve(await PredictionSettings.loadPressureCurve());
       controller.setPointerGuard(_isPointerOverChrome);
       unawaited(
         InkTelemetry.instance.configure(
@@ -1167,6 +1170,24 @@ class _ToolDock extends StatelessWidget {
                   ),
                 if (controller.hasSelection)
                   IconButton(
+                    tooltip: '缩小选中',
+                    onPressed: () => controller.scaleSelection(0.9),
+                    icon: const Icon(Icons.zoom_out_rounded, size: 20),
+                  ),
+                if (controller.hasSelection)
+                  IconButton(
+                    tooltip: '放大选中',
+                    onPressed: () => controller.scaleSelection(1.1),
+                    icon: const Icon(Icons.zoom_in_rounded, size: 20),
+                  ),
+                if (controller.hasSelection)
+                  IconButton(
+                    tooltip: '顺时针旋转 90°',
+                    onPressed: () => controller.rotateSelection(-math.pi / 2),
+                    icon: const Icon(Icons.rotate_right_rounded, size: 20),
+                  ),
+                if (controller.hasSelection)
+                  IconButton(
                     tooltip: '删除选中 (Delete)',
                     onPressed: controller.deleteSelection,
                     icon: const Icon(Icons.delete_outline_rounded, size: 20),
@@ -1323,6 +1344,8 @@ class _ToolDock extends StatelessWidget {
                             ),
                         ],
                       ),
+                      if (tool == ViewerTool.pen || tool == ViewerTool.shape)
+                        _pressureCurveControls(context, controller, setState),
                       _predictionControls(context, controller, setState),
                     ],
                   ),
@@ -1366,6 +1389,55 @@ class _ToolDock extends StatelessWidget {
           ],
         );
       },
+    );
+  }
+
+  static Widget _pressureCurveControls(
+    BuildContext context,
+    ViewerController controller,
+    StateSetter setState,
+  ) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Divider(height: 24),
+        Text(
+          '压感曲线',
+          style: Theme.of(context).textTheme.bodyMedium
+              ?.copyWith(fontWeight: FontWeight.w600),
+        ),
+        const SizedBox(height: 6),
+        SegmentedButton<PressureCurve>(
+          showSelectedIcon: false,
+          segments: const <ButtonSegment<PressureCurve>>[
+            ButtonSegment<PressureCurve>(
+              value: PressureCurve.soft,
+              label: Text('柔和'),
+            ),
+            ButtonSegment<PressureCurve>(
+              value: PressureCurve.linear,
+              label: Text('线性'),
+            ),
+            ButtonSegment<PressureCurve>(
+              value: PressureCurve.firm,
+              label: Text('硬朗'),
+            ),
+          ],
+          selected: <PressureCurve>{controller.brushes.pressureCurve},
+          onSelectionChanged: (selection) {
+            final curve = selection.first;
+            setState(() {});
+            controller.setPressureCurve(curve);
+            unawaited(PredictionSettings.savePressureCurve(curve));
+          },
+        ),
+        const SizedBox(height: 4),
+        Text(
+          '柔和更容易出粗线；硬朗需要更大力气，适合精细书写。',
+          style: Theme.of(context).textTheme.bodySmall
+              ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
+        ),
+      ],
     );
   }
 
