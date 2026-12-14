@@ -47,6 +47,37 @@ void main() {
     client.close();
   });
 
+  test(
+    'signed edit link follows the link origin without a bearer token',
+    () async {
+      late http.Request captured;
+      final client = ApiClient(
+        baseUrl: 'http://configured.example',
+        token: 'secret',
+        httpClient: MockClient((request) async {
+          captured = request;
+          return http.Response('<html>ok</html>', 200);
+        }),
+      );
+
+      await client.followSignedEditLink(
+        server: 'http://link.example:7801/',
+        docId: 'a' * 64,
+        page: 3,
+        target: 'android',
+        intent: 'edit',
+        expiresAt: 123,
+        signature: 'sig',
+      );
+
+      expect(captured.url.host, 'link.example');
+      expect(captured.url.path, '/edit');
+      expect(captured.url.queryParameters['target'], 'android');
+      expect(captured.headers.containsKey('Authorization'), isFalse);
+      client.close();
+    },
+  );
+
   test('listDocs 解析文档摘要', () async {
     final client = ApiClient(
       baseUrl: 'http://example.com',

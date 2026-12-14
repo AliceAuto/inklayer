@@ -1,5 +1,5 @@
 param(
-  [string]$Version = "0.4.39",
+  [string]$Version = "0.4.40",
   [string]$ReleaseDir = "$PSScriptRoot\..\client_flutter\build\windows\x64\runner\Release",
   [string]$StageDir = "$env:TEMP\VesselPDFInstaller",
   [string]$Nsis = "$env:LOCALAPPDATA\tauri\NSIS-3.13\makensis.exe"

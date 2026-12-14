@@ -299,6 +299,30 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
       _pendingExternalOpen = request;
       return;
     }
+    final signedServer = request.server;
+    final signature = request.signature;
+    final expiresAt = request.expiresAt;
+    if (signedServer != null &&
+        signedServer.isNotEmpty &&
+        signature != null &&
+        signature.isNotEmpty &&
+        expiresAt != null) {
+      try {
+        await client.followSignedEditLink(
+          server: signedServer,
+          docId: request.docId,
+          page: request.page,
+          target: target,
+          intent: request.intent ?? 'edit',
+          expiresAt: expiresAt,
+          signature: signature,
+        );
+        if (mounted) _showMessage('已通过签名链接发送到 $target');
+      } catch (error) {
+        if (mounted) _showMessage('签名链接唤起失败：$error');
+      }
+      return;
+    }
     try {
       final result = await client.controlOpen(
         docId: request.docId,

@@ -57,6 +57,17 @@ void main() {
       );
     });
 
+    test('parses signed cross-device links without exposing a token', () {
+      final request = OpenDocumentRequest.tryParseLink(
+        'vesselpdf://edit?doc=$doc&page=2&target=android&intent=edit'
+        '&server=https%3A%2F%2Fexample.com&exp=123&sig=abc',
+      );
+      expect(request, isNotNull);
+      expect(request!.server, 'https://example.com');
+      expect(request.expiresAt, 123);
+      expect(request.signature, 'abc');
+    });
+
     test('parses edit links with an explicit cross-device target', () {
       final request = OpenDocumentRequest.tryParseLink(
         'vesselpdf://edit?doc=$doc&page=7&target=android&intent=edit',

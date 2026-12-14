@@ -13,6 +13,7 @@ use axum::extract::{Query, State};
 use axum::http::{header, HeaderValue};
 use axum::response::{Html, IntoResponse, Response};
 use axum::Json;
+use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -33,6 +34,9 @@ pub struct CreateLinkRequest {
     pub intent: Option<String>,
     #[serde(default)]
     pub ttl_seconds: Option<u64>,
+    /// Absolute public server URL, used to build the `vesselpdf://` form.
+    #[serde(default)]
+    pub base_url: Option<String>,
 }
 
 fn default_page() -> u32 {
@@ -44,6 +48,17 @@ fn now_seconds() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+fn normalize_base_url(raw: Option<&str>) -> Option<String> {
+    let value = raw?.trim().trim_end_matches('/');
+    if !(value.starts_with("http://") || value.starts_with("https://"))
+        || value.len() > 300
+        || value.chars().any(char::is_control)
+    {
+        return None;
+    }
+    Some(value.to_string())
 }
 
 fn valid_doc(value: &str) -> bool {
@@ -103,9 +118,16 @@ pub async fn create(
     let path = format!(
         "/edit?doc={doc_id}&page={page}&target={target}&intent={intent}&exp={expires_at}&sig={signature}"
     );
+    let vesselpdf_url = normalize_base_url(request.base_url.as_deref()).map(|base| {
+        let server = utf8_percent_encode(&base, NON_ALPHANUMERIC).to_string();
+        format!(
+            "vesselpdf://edit?doc={doc_id}&page={page}&target={target}&intent={intent}&server={server}&exp={expires_at}&sig={signature}"
+        )
+    });
     Ok(Json(json!({
         "ok": true,
         "path": path,
+        "vesselpdf_url": vesselpdf_url,
         "expires_at": expires_at,
         "doc_id": doc_id,
         "page": page,

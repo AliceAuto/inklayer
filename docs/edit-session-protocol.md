@@ -228,7 +228,8 @@ EDIT_BEGIN(doc_id)
 ```text
 vesselpdf://open?doc=<64hex>&page=3&rect=x,y,w,h
 vesselpdf://edit?doc=<64hex>&page=3&target=android
-https://<server>/open?doc=<64hex>&page=3
+vesselpdf://edit?doc=<64hex>&page=3&target=android&server=https%3A%2F%2Fhost&exp=...&sig=...
+https://<server>/edit?...&sig=...
 ```
 
 - `vesselpdf://open`：由本机 **link resolver** 处理，可以打开本地客户端，也可以转发到另一台设备；
@@ -263,16 +264,21 @@ vesselpdf://edit?doc=<id>&page=3&target=android
 - 目标离线时由服务端队列暂存，客户端上线后投递；
 - `https://<server>/edit?...` 是同一逻辑请求的服务端 resolver 变体，适合跨网络分享。
 
-跨设备“让另一台的 Vessel PDF 打开并编辑”不应依赖自定义 scheme，因为 scheme 只在本机
-有注册。它仍应走服务端控制面：
+跨设备有两种等价形式：
+
+- 已安装客户端：`vesselpdf://edit?...&target=android&server=<origin>&exp=...&sig=...`，
+  本机 resolver 访问该服务端的 `/edit` 验签入口；
+- 没有客户端/浏览器：`https://<server>/edit?...&sig=...`，服务端直接验签并投递。
+
+两者是同一个逻辑请求，HTTPS 只是没有自定义 scheme 注册时的 fallback。签名链接不包含
+token；本机 resolver 也不会把本地 token 发给链接里的陌生 origin。
+
+原始调用方仍可直接使用：
 
 ```http
 POST /api/v1/control/open
 { "doc_id": "...", "page": 3, "target": "android", "intent": "edit" }
 ```
-
-自定义 scheme 只携带 `doc_id`、页码、矩形、意图；**不要携带 token**。它也不是
-CRDT/快照的传输格式，session 状态仍由 HTTP/WS 协议维护。
 
 ### 兼容策略
 
@@ -325,6 +331,7 @@ POST /api/v1/control/links
 
 ```bash
 INKLAYER_TOKEN=<token> node scripts/create-edit-link.mjs   --doc <64hex> --page 3 --target android --intent edit
+# vesselpdf://edit?...&server=...&sig=...
 # https://<server>/edit?...&sig=...
 ```
 

@@ -218,6 +218,52 @@ class ApiClient {
     );
   }
 
+  /// Follow a signed `/edit` capability link.
+  ///
+  /// The target server is taken from the link. No bearer token is sent to an
+  /// unknown origin; the signature itself authorizes this one control request.
+  Future<void> followSignedEditLink({
+    required String server,
+    required String docId,
+    required int page,
+    required String target,
+    required String intent,
+    required int expiresAt,
+    required String signature,
+  }) async {
+    final base = server.trim().replaceAll(RegExp(r'/+$'), '');
+    final parsed = Uri.tryParse(base);
+    if (parsed == null ||
+        !parsed.hasScheme ||
+        (parsed.scheme != 'http' && parsed.scheme != 'https') ||
+        parsed.host.isEmpty) {
+      throw const ApiException('签名链接中的服务端地址无效。');
+    }
+    final uri = Uri.parse('$base/edit').replace(
+      queryParameters: <String, String>{
+        'doc': docId,
+        'page': '$page',
+        'target': target,
+        'intent': intent,
+        'exp': '$expiresAt',
+        'sig': signature,
+      },
+    );
+    final response = await _send(
+      () => _http.get(
+        uri,
+        headers: const <String, String>{'Accept': 'text/html'},
+      ),
+      action: '打开签名编辑链接',
+    );
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw ApiException(
+        '签名链接无效或已过期（${response.statusCode}）。',
+        statusCode: response.statusCode,
+      );
+    }
+  }
+
   /// Current state of a cross-device control request.
   Future<String> controlRequestState(String requestId) async {
     final response = await _send(

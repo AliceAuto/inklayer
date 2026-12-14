@@ -21,6 +21,16 @@
 - 系统菜单 / 拖放打开
 - 更多真实手写笔设备的延迟与掌压验收
 
+## [0.4.40] - 2026-12-14
+
+### Added
+
+- 远程签名链接也使用 `vesselpdf://`：
+  `server=<origin>&exp=...&sig=...` 由服务端生成；本机 resolver 不发送本地 token，
+  直接访问该 origin 的 `/edit` 验签入口。
+- HTTPS `/edit` 保留为浏览器 fallback；`create-edit-link.mjs` 同时输出两种形式。
+- 新增“签名链接不携带 Bearer token”的单元测试；Flutter 测试增至 124 个。
+
 ## [0.4.39] - 2026-12-13
 
 ### Added
@@ -185,7 +195,8 @@
 - 机器可读协议契约与架构决策记录。
 - 坐标变换、笔迹几何、同步与烘焙测试基线。
 
-[Unreleased]: https://github.com/AliceAuto/vessel-pdf/compare/v0.4.39...HEAD
+[Unreleased]: https://github.com/AliceAuto/vessel-pdf/compare/v0.4.40...HEAD
+[0.4.40]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.40
 [0.4.39]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.39
 [0.4.38]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.38
 [0.4.37]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.37

@@ -23,6 +23,9 @@ class OpenDocumentRequest {
     this.source,
     this.target,
     this.intent,
+    this.server,
+    this.expiresAt,
+    this.signature,
   });
 
   final String docId;
@@ -41,6 +44,11 @@ class OpenDocumentRequest {
 
   /// `edit` or `view`.
   final String? intent;
+
+  /// Absolute server origin carried by a remote `vesselpdf://` link.
+  final String? server;
+  final int? expiresAt;
+  final String? signature;
 
   static OpenDocumentRequest? tryParseUri(Uri uri) {
     final scheme = uri.scheme.toLowerCase();
@@ -61,6 +69,9 @@ class OpenDocumentRequest {
       'source': query['source'] ?? 'deeplink',
       'target': query['target'],
       'intent': query['intent'] ?? (action == 'edit' ? 'edit' : 'view'),
+      'server': query['server'],
+      'exp': query['exp'],
+      'sig': query['sig'],
     });
   }
 
@@ -83,6 +94,9 @@ class OpenDocumentRequest {
     if (pageIndex == null || pageIndex < 1) return null;
     final rawTarget = map['target'];
     final rawIntent = map['intent'];
+    final rawServer = map['server'];
+    final rawExp = map['exp'];
+    final rawSig = map['sig'];
     final rawRect = map['rect'];
     List<double>? rect;
     if (rawRect is List && rawRect.length == 4) {
@@ -104,6 +118,9 @@ class OpenDocumentRequest {
       source: map['source'] is String ? map['source'] as String : null,
       target: rawTarget is String ? rawTarget : null,
       intent: rawIntent is String ? rawIntent : null,
+      server: rawServer is String ? rawServer : null,
+      expiresAt: rawExp is num ? rawExp.toInt() : int.tryParse('$rawExp'),
+      signature: rawSig is String ? rawSig : null,
     );
   }
 }

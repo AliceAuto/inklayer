@@ -41,6 +41,7 @@ const response = await fetch(`${server}/api/v1/control/links`, {
     target,
     intent,
     ttl_seconds: ttl,
+    base_url: server,
   }),
 });
 const text = await response.text();
@@ -49,5 +50,6 @@ if (!response.ok) {
   process.exit(1);
 }
 const body = JSON.parse(text);
+if (body.vesselpdf_url) console.log(body.vesselpdf_url);
 console.log(`${server}${body.path}`);
 console.error(`expires_at=${body.expires_at}`);
