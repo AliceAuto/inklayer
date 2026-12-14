@@ -54,6 +54,7 @@ CI 会执行：
 - Dart format、`flutter analyze`、`flutter test`
 - `node scripts/check-version.mjs`
 - `node scripts/contracts-check.mjs`
+- Windows release 构建与 Android arm64 debug APK 构建
 - Docker 构建（见 `.github/workflows/verify.yml`）
 
 Windows 本地可能因页面文件不足无法跑完整 `cargo test --workspace`；以 CI 为准，

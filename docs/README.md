@@ -12,6 +12,7 @@
 | [getting-started.md](getting-started.md) | 第一次使用 | Docker 启动、放置 PDF、连接客户端、第一条笔迹 |
 | [configuration.md](configuration.md) | 运维 / 部署 | 全部服务端环境变量、客户端构建参数 |
 | [self-hosting.md](self-hosting.md) | 自托管用户 | TLS 反代、备份、升级、更新通道、运行边界 |
+| [backup-restore.md](backup-restore.md) | 运维 / 自托管 | 停止/flush、备份、校验、恢复演练 |
 | [security-model.md](security-model.md) | 所有部署者 | 威胁模型、认证边界、加固清单 |
 | [troubleshooting.md](troubleshooting.md) | 遇到问题的人 | 连接、渲染、文本、构建与同步故障 |
 | [handwriting-acceptance.md](handwriting-acceptance.md) | 真机验收 | 手写质量、掌压、保存与性能清单 |

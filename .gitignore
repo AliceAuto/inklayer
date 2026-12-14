@@ -48,6 +48,7 @@ pdfium/
 .demo/
 
 # runtime data (self-hosted index & locks)
+backups/
 data/
 .inklayer/
 

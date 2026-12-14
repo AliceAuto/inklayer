@@ -145,6 +145,7 @@ flutter run -d windows \
 | [docs/engine.md](docs/engine.md) | 引擎边界、集成表面、参考实现与扩展方式 |
 | [docs/edit-session-protocol.md](docs/edit-session-protocol.md) | 编辑会话 begin/end、租约、缓存与快照（草案） |
 | [docs/self-hosting.md](docs/self-hosting.md) | TLS 反代、备份、升级、更新通道 |
+| [docs/backup-restore.md](docs/backup-restore.md) | 备份、SHA-256 校验、恢复演练 |
 | [docs/configuration.md](docs/configuration.md) | 全部环境变量与默认值 |
 | [docs/client-builds.md](docs/client-builds.md) | Windows / Android / iOS 构建、签名、FFI 重生成 |
 | [docs/security-model.md](docs/security-model.md) | 威胁模型、认证边界、部署检查清单 |

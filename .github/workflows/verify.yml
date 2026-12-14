@@ -70,6 +70,65 @@ jobs:
       - run: node scripts/check-version.mjs
       - run: node scripts/contracts-check.mjs
 
+  windows:
+    name: Windows package
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: client_flutter/rust
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.50.2
+          channel: stable
+          cache: true
+      - working-directory: client_flutter
+        run: flutter pub get
+      - working-directory: client_flutter
+        run: flutter build windows --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-release
+          path: client_flutter/build/windows/x64/runner/Release
+          retention-days: 7
+
+  android:
+    name: Android APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.1
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: client_flutter/rust
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.50.2
+          channel: stable
+          cache: true
+      - working-directory: client_flutter
+        run: flutter pub get
+      - working-directory: client_flutter
+        run: flutter build apk --debug --target-platform android-arm64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-debug-apk
+          path: client_flutter/build/app/outputs/flutter-apk/app-debug.apk
+          retention-days: 7
+
   docker:
     name: Server image
     runs-on: ubuntu-latest
