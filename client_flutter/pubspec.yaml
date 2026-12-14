@@ -1,7 +1,7 @@
 name: inklayer_flutter
 description: "Vessel PDF native PDF ink client"
 publish_to: 'none'
-version: 0.4.44+54
+version: 0.4.45+55
 
 environment:
   sdk: ^3.14.2

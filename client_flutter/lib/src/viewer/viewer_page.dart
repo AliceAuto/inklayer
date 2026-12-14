@@ -1187,6 +1187,44 @@ class _ToolDock extends StatelessWidget {
                     icon: const Icon(Icons.rotate_right_rounded, size: 20),
                   ),
                 if (controller.hasSelection)
+                  PopupMenuButton<int>(
+                    tooltip: '修改选中颜色',
+                    onSelected: controller.recolorSelection,
+                    icon: const Icon(Icons.palette_outlined, size: 20),
+                    itemBuilder: (context) {
+                      const colors = <(int, String)>[
+                        (0x111827ff, '墨黑'),
+                        (0x2563ebff, '蓝色'),
+                        (0xdc2626ff, '红色'),
+                        (0x16a34aff, '绿色'),
+                        (0x9333eaff, '紫色'),
+                        (0xf59e0bff, '橙色'),
+                        (0xffd400ff, '黄色'),
+                        (0x64748bff, '灰色'),
+                      ];
+                      return <PopupMenuEntry<int>>[
+                        for (final (color, label) in colors)
+                          PopupMenuItem<int>(
+                            value: color,
+                            child: Row(
+                              children: [
+                                Container(
+                                  width: 18,
+                                  height: 18,
+                                  decoration: BoxDecoration(
+                                    color: _rgba(color),
+                                    shape: BoxShape.circle,
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Text(label),
+                              ],
+                            ),
+                          ),
+                      ];
+                    },
+                  ),
+                if (controller.hasSelection)
                   IconButton(
                     tooltip: '删除选中 (Delete)',
                     onPressed: controller.deleteSelection,

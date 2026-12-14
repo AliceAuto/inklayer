@@ -566,6 +566,24 @@ class ViewerController extends ChangeNotifier {
     );
   }
 
+  /// Recolor the current selection while keeping its geometry.
+  void recolorSelection(int color) {
+    if (readOnly || _selectedIds.isEmpty) return;
+    _applySelectionTransform(
+      (stroke, id) => Stroke(
+        id: id,
+        page: stroke.page,
+        tool: stroke.tool,
+        color: color,
+        width: stroke.width,
+        points: stroke.points,
+        bbox: stroke.bbox,
+        created: stroke.created,
+        author: stroke.author,
+      ),
+    );
+  }
+
   Pt? _selectionCenter() {
     var minX = double.infinity;
     var minY = double.infinity;

@@ -21,6 +21,13 @@
 - 系统菜单 / 拖放打开
 - 更多真实手写笔设备的延迟与掌压验收
 
+## [0.4.45] - 2026-12-14
+
+### Added
+
+- 套索改色：选中笔迹后可从 8 色调色板直接改色，保留几何与压感，进入撤销栈。
+- 压感曲线设置补充持久化读取；新增套索缩放/旋转与压力曲线说明。
+
 ## [0.4.44] - 2026-12-14
 
 ### Added
@@ -234,7 +241,8 @@
 - 机器可读协议契约与架构决策记录。
 - 坐标变换、笔迹几何、同步与烘焙测试基线。
 
-[Unreleased]: https://github.com/AliceAuto/vessel-pdf/compare/v0.4.44...HEAD
+[Unreleased]: https://github.com/AliceAuto/vessel-pdf/compare/v0.4.45...HEAD
+[0.4.45]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.45
 [0.4.44]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.44
 [0.4.43]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.43
 [0.4.42]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.42
