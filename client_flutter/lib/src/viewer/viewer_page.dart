@@ -193,14 +193,12 @@ class _ViewerPageState extends State<ViewerPage>
         bytes: bytes,
       );
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('已导出到 ${file.path}')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('已导出到 ${file.path}')));
     } catch (error) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('导出失败：$error')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('导出失败：$error')));
     } finally {
       if (mounted) setState(() => _exporting = false);
     }
@@ -218,14 +216,12 @@ class _ViewerPageState extends State<ViewerPage>
         svg: svg,
       );
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('已导出到 ${file.path}')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('已导出到 ${file.path}')));
     } catch (error) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('导出失败：$error')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('导出失败：$error')));
     } finally {
       if (mounted) setState(() => _exporting = false);
     }
@@ -543,7 +539,6 @@ class _DocumentBar extends StatelessWidget {
     final scheme = theme.colorScheme;
     final name = manifest == null ? '…' : _fileName(manifest!.path);
     final count = controller?.pageCount ?? manifest?.pageCount ?? 0;
-    final compact = MediaQuery.sizeOf(context).width < 760;
     return Container(
       height: 44,
       padding: const EdgeInsets.symmetric(horizontal: 10),
@@ -555,148 +550,162 @@ class _DocumentBar extends StatelessWidget {
           ),
         ),
       ),
-      child: Row(
-        children: [
-          if (onClose != null)
-            IconButton(
-              tooltip: '关闭文档',
-              visualDensity: VisualDensity.compact,
-              onPressed: onClose,
-              icon: const Icon(Icons.arrow_back_rounded, size: 18),
-            ),
-          const SizedBox(width: 2),
-          Icon(Icons.picture_as_pdf_outlined, size: 16, color: scheme.primary),
-          const SizedBox(width: 7),
-          Flexible(
-            child: Text(
-              name,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.bodySmall?.copyWith(
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ),
-          const Spacer(),
-          if (controller != null) ...[
-            IconButton(
-              tooltip: '上一页',
-              visualDensity: VisualDensity.compact,
-              onPressed: controller!.pageIndex > 1
-                  ? () => controller!.goToPage(controller!.pageIndex - 1)
-                  : null,
-              icon: const Icon(Icons.chevron_left_rounded, size: 20),
-            ),
-            SizedBox(
-              width: 38,
-              height: 28,
-              child: TextField(
-                controller: pageInput,
-                focusNode: pageFocus,
-                textAlign: TextAlign.center,
-                keyboardType: TextInputType.number,
-                style: theme.textTheme.bodySmall,
-                decoration: const InputDecoration(
-                  isDense: true,
-                  contentPadding: EdgeInsets.symmetric(vertical: 5),
-                  border: OutlineInputBorder(),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final compact = constraints.maxWidth < 980;
+          return Row(
+            children: [
+              if (onClose != null)
+                IconButton(
+                  tooltip: '关闭文档',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: onClose,
+                  icon: const Icon(Icons.arrow_back_rounded, size: 18),
                 ),
-                onSubmitted: (_) => onPageSubmitted(),
+              const SizedBox(width: 2),
+              Icon(
+                Icons.picture_as_pdf_outlined,
+                size: 16,
+                color: scheme.primary,
               ),
-            ),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 5),
-              child: Text(
-                '/ $count',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: scheme.onSurfaceVariant,
+              const SizedBox(width: 7),
+              Flexible(
+                child: Text(
+                  name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ),
-            ),
-            IconButton(
-              tooltip: '下一页',
-              visualDensity: VisualDensity.compact,
-              onPressed: controller!.pageIndex < count
-                  ? () => controller!.goToPage(controller!.pageIndex + 1)
-                  : null,
-              icon: const Icon(Icons.chevron_right_rounded, size: 20),
-            ),
-            if (!compact) ...[
-              const SizedBox(width: 8),
-              IconButton(
-                tooltip: '缩小',
-                visualDensity: VisualDensity.compact,
-                onPressed: () => controller!.zoomBy(1 / 1.25),
-                icon: const Icon(Icons.remove_rounded, size: 18),
-              ),
-              Text(
-                '${(controller!.zoom * 100).round()}%',
-                style: theme.textTheme.labelSmall?.copyWith(
-                  fontFeatures: const <FontFeature>[
-                    FontFeature.tabularFigures(),
+              const Spacer(),
+              if (controller != null) ...[
+                IconButton(
+                  tooltip: '上一页',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: controller!.pageIndex > 1
+                      ? () => controller!.goToPage(controller!.pageIndex - 1)
+                      : null,
+                  icon: const Icon(Icons.chevron_left_rounded, size: 20),
+                ),
+                SizedBox(
+                  width: 38,
+                  height: 28,
+                  child: TextField(
+                    controller: pageInput,
+                    focusNode: pageFocus,
+                    textAlign: TextAlign.center,
+                    keyboardType: TextInputType.number,
+                    style: theme.textTheme.bodySmall,
+                    decoration: const InputDecoration(
+                      isDense: true,
+                      contentPadding: EdgeInsets.symmetric(vertical: 5),
+                      border: OutlineInputBorder(),
+                    ),
+                    onSubmitted: (_) => onPageSubmitted(),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 5),
+                  child: Text(
+                    '/ $count',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+                IconButton(
+                  tooltip: '下一页',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: controller!.pageIndex < count
+                      ? () => controller!.goToPage(controller!.pageIndex + 1)
+                      : null,
+                  icon: const Icon(Icons.chevron_right_rounded, size: 20),
+                ),
+                if (!compact) ...[
+                  const SizedBox(width: 8),
+                  IconButton(
+                    tooltip: '缩小',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => controller!.zoomBy(1 / 1.25),
+                    icon: const Icon(Icons.remove_rounded, size: 18),
+                  ),
+                  Text(
+                    '${(controller!.zoom * 100).round()}%',
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      fontFeatures: const <FontFeature>[
+                        FontFeature.tabularFigures(),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: '放大',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => controller!.zoomBy(1.25),
+                    icon: const Icon(Icons.add_rounded, size: 18),
+                  ),
+                  TextButton.icon(
+                    onPressed: controller!.fitPage,
+                    icon: const Icon(Icons.fit_screen_rounded, size: 16),
+                    label: const Text('适应'),
+                  ),
+                  IconButton(
+                    tooltip: '页面缩略图',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: manifest == null
+                        ? null
+                        : () => _showPageOverview(
+                            context,
+                            controller!,
+                            manifest!,
+                          ),
+                    icon: const Icon(Icons.grid_view_rounded, size: 18),
+                  ),
+                ],
+                PopupMenuButton<String>(
+                  enabled: !exporting && onExportPng != null,
+                  tooltip: '导出当前页',
+                  onSelected: (value) {
+                    if (value == 'png') {
+                      onExportPng?.call();
+                    } else if (value == 'svg') {
+                      onExportSvg?.call();
+                    }
+                  },
+                  itemBuilder: (context) => const <PopupMenuEntry<String>>[
+                    PopupMenuItem<String>(
+                      value: 'png',
+                      child: Text('导出 PNG（含笔迹）'),
+                    ),
+                    PopupMenuItem<String>(
+                      value: 'svg',
+                      child: Text('导出 SVG（矢量笔迹）'),
+                    ),
                   ],
+                  icon: exporting
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.download_rounded, size: 18),
                 ),
-              ),
-              IconButton(
-                tooltip: '放大',
-                visualDensity: VisualDensity.compact,
-                onPressed: () => controller!.zoomBy(1.25),
-                icon: const Icon(Icons.add_rounded, size: 18),
-              ),
-              TextButton.icon(
-                onPressed: controller!.fitPage,
-                icon: const Icon(Icons.fit_screen_rounded, size: 16),
-                label: const Text('适应'),
-              ),
-              IconButton(
-                tooltip: '页面缩略图',
-                visualDensity: VisualDensity.compact,
-                onPressed: manifest == null
-                    ? null
-                    : () => _showPageOverview(context, controller!, manifest!),
-                icon: const Icon(Icons.grid_view_rounded, size: 18),
-              ),
-            ],
-            PopupMenuButton<String>(
-              enabled: !exporting && onExportPng != null,
-              tooltip: '导出当前页',
-              onSelected: (value) {
-                if (value == 'png') {
-                  onExportPng?.call();
-                } else if (value == 'svg') {
-                  onExportSvg?.call();
-                }
-              },
-              itemBuilder: (context) => const <PopupMenuEntry<String>>[
-                PopupMenuItem<String>(
-                  value: 'png',
-                  child: Text('导出 PNG（含笔迹）'),
-                ),
-                PopupMenuItem<String>(
-                  value: 'svg',
-                  child: Text('导出 SVG（矢量笔迹）'),
-                ),
+                const SizedBox(width: 8),
+                if (controller!.readOnly)
+                  const _ReadOnlyPill()
+                else
+                  _SavePill(
+                    state: controller!.saveState,
+                    offline: controller!.status == SyncStatus.offline,
+                    compact: compact,
+                  ),
+                const SizedBox(width: 6),
+                _SyncPill(status: controller!.status, compact: compact),
               ],
-              icon: exporting
-                  ? const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.download_rounded, size: 18),
-            ),
-            const SizedBox(width: 8),
-            if (controller!.readOnly)
-              const _ReadOnlyPill()
-            else
-              _SavePill(
-                state: controller!.saveState,
-                offline: controller!.status == SyncStatus.offline,
-              ),
-            const SizedBox(width: 6),
-            _SyncPill(status: controller!.status),
-          ],
-        ],
+            ],
+          );
+        },
       ),
     );
   }
@@ -843,9 +852,10 @@ class _PageOverviewDialog extends StatelessWidget {
 }
 
 class _SyncPill extends StatelessWidget {
-  const _SyncPill({required this.status});
+  const _SyncPill({required this.status, this.compact = false});
 
   final SyncStatus status;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
@@ -856,6 +866,28 @@ class _SyncPill extends StatelessWidget {
       SyncStatus.connecting => ('连接中', scheme.primary),
       SyncStatus.offline => ('离线', scheme.error),
     };
+    if (compact) {
+      return Tooltip(
+        message: label,
+        child: Container(
+          width: 24,
+          height: 24,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: scheme.surfaceContainerHigh,
+            shape: BoxShape.circle,
+            border: Border.all(
+              color: scheme.outlineVariant.withValues(alpha: 0.8),
+            ),
+          ),
+          child: Container(
+            width: 7,
+            height: 7,
+            decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+          ),
+        ),
+      );
+    }
     return Container(
       height: 24,
       padding: const EdgeInsets.symmetric(horizontal: 9),
@@ -920,10 +952,15 @@ class _ReadOnlyPill extends StatelessWidget {
 }
 
 class _SavePill extends StatelessWidget {
-  const _SavePill({required this.state, required this.offline});
+  const _SavePill({
+    required this.state,
+    required this.offline,
+    this.compact = false,
+  });
 
   final InkSaveState state;
   final bool offline;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
@@ -937,8 +974,28 @@ class _SavePill extends StatelessWidget {
       ),
       InkSaveState.error => ('保存失败', Icons.cloud_off_outlined, scheme.error),
     };
+    final tooltip = state == InkSaveState.saved
+        ? '笔迹已烘焙到 PDF'
+        : '笔迹正在同步/等待服务端烘焙';
+    if (compact) {
+      return Tooltip(
+        message: '$label · $tooltip',
+        child: Container(
+          width: 24,
+          height: 24,
+          decoration: BoxDecoration(
+            color: scheme.surfaceContainerHigh,
+            shape: BoxShape.circle,
+            border: Border.all(
+              color: scheme.outlineVariant.withValues(alpha: 0.8),
+            ),
+          ),
+          child: Icon(icon, size: 13, color: color),
+        ),
+      );
+    }
     return Tooltip(
-      message: state == InkSaveState.saved ? '笔迹已烘焙到 PDF' : '笔迹正在同步/等待服务端烘焙',
+      message: tooltip,
       child: Container(
         height: 24,
         padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -1005,11 +1062,12 @@ class _ToolDock extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    return Positioned(
-      left: 0,
-      right: 0,
-      bottom: 16 + MediaQuery.paddingOf(context).bottom,
-      child: Center(
+    return Align(
+      alignment: Alignment.bottomCenter,
+      child: Padding(
+        padding: EdgeInsets.only(
+          bottom: 16 + MediaQuery.paddingOf(context).bottom,
+        ),
         child: Listener(
           behavior: HitTestBehavior.opaque,
           child: Container(
