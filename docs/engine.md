@@ -6,19 +6,22 @@ Vessel PDF 的核心是一个 **local-first 的 PDF 手写与批注引擎**，�
 
 ## 架构图
 
-![Vessel PDF 端、服务端与资源绑定](assets/architecture-clients.png)
+### 分层视角
 
-上图按三个平面画出每个接入端；Mermaid 版本如下，便于在支持 Mermaid 的渲染器里缩放查看。
+![资源宿主、服务端与接入端的分层架构](assets/architecture-layered.png)
 
-### 三端视角
+层级关系是：
 
-![Android、服务端、Obsidian 插件三端模型](assets/architecture-three-endpoints.png)
+- **资源宿主地址空间在上**：vault/NAS 里的 PDF，以及 `INKLAYER_DATA_DIR/index.db`；
+- **服务端居中**：索引、CRDT、渲染、烘焙、控制面，是唯一 PDF 写入者；
+- **Android / PC / Web 都是服务端下的对等接入端**，不是服务端旁边的另一个“端”；
+- **Obsidian 插件是 PC 侧的阅读/控制适配器**，不是第三层；它直接读取同一路径 PDF，同时向服务端发 `control/open`。
 
-最小部署可以只保留 Android、服务端和 Obsidian 插件；三者不直接互联，服务端是唯一中枢：
+### 协议视角
 
-- Android 通过 HTTPS 拉页面图，通过 WebSocket 同步 CRDT；
-- 插件通过 HTTP 读 `ink_rev`、发 `control/open`，并直接读同一路径 PDF；
-- 服务端读写 PDF、持久化 CRDT 快照，并把唤起请求转给 Android。
+![Vessel PDF 各接入端与协议](assets/architecture-clients.png)
+
+上图按三个平面画出每个接入端与协议；Mermaid 版本如下，便于在支持 Mermaid 的渲染器里缩放查看。
 
 ```mermaid
 flowchart LR
