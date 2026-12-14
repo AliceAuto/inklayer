@@ -60,6 +60,43 @@ Obsidian 插件只是控制面的一个适配器；没有它也可以直接用 H
 5. 其他阅读器直接读取同一个 PDF 即可看到结果；
 6. 需要时通过控制面让另一台设备打开同一文档的同一页。
 
+## 本地 PDF 如何绑定到服务端资源
+
+绑定键只有一个：`doc_id`。但它不是靠手工注册建立的，而是从 PDF 本身和服务端索引推导出来：
+
+1. **首次索引/打开**
+   - 如果 PDF 的 `/Info /InkLayerDocId` 里有 64 位十六进制 ID，直接使用；
+   - 否则用文件内容的 BLAKE3 指纹（头 64 KiB + 尾 64 KiB + 文件长度）作为 `doc_id`。
+2. **第一次烘焙**
+   - 服务端把 `doc_id` 写入 `/Info /InkLayerDocId`；
+   - 之后即使内容被增量追加、复制或移动，这个 ID 仍跟着 PDF 走。
+3. **服务端建立索引**
+   - `docs` 表以 `doc_id` 为主键，保存路径、baseline/current hash、epoch、ink_rev、页框等；
+   - `doc_aliases` 记录同一文档出现过的路径；
+   - `pages`、`baked_strokes`、`crdt_snapshots` 全部以 `doc_id` 关联。
+4. **按路径解析**
+   - `GET /api/v1/docs/by-path?path=...` 先查索引，未命中就现场 `inspect_file` 并 upsert；
+   - 路径必须能被服务端进程读取；客户端本地有文件但服务端读不到，就无法绑定。
+
+因此“绑定”实际是：
+
+```text
+本地 PDF 路径 ──索引/扫描──> doc_id ──> docs / pages / crdt_snapshots / baked_strokes
+                                      └─> 内存 CRDT、瓦片缓存、编辑会话
+```
+
+几个直接后果：
+
+- 同一份未烘焙 PDF 复制到两个路径，内容 hash 相同，会解析成同一个 `doc_id`；
+- 已烘焙 PDF 被复制，副本也带同一个 `InkLayerDocId`，仍会被视为同一文档；
+- 外部修改 PDF 会改变 `current_hash` 并递增 `epoch`（用于让瓦片缓存失效），但只要
+  `InkLayerDocId` 还在，CRDT 绑定不会断；
+- 没有嵌入 ID 的 PDF 被外部修改后，内容 hash 变化会产生新的 `doc_id`，原来的 CRDT
+  状态不会自动跟过去。
+
+PDF 是页面与注释的权威载体；可编辑的笔迹层状态主要在 `crdt_snapshots`。因此备份必须
+同时覆盖 vault 里的 PDF 和 `INKLAYER_DATA_DIR` 下的数据库/快照，不能只备份 PDF。
+
 ## 跨设备唤起：不需要预先注册
 
 控制面没有持久化的“设备绑定表”。客户端启动后主动建立一条长连接：
