@@ -60,14 +60,20 @@ RecognizedShape? recognizeShape(List<InkPoint> raw) {
   }
   if (pathLength < diagonal * 0.8) return null;
 
-  final closed = (points.last - points.first).length <=
-      math.max(8.0, diagonal * 0.22);
+  final closed =
+      (points.last - points.first).length <= math.max(8.0, diagonal * 0.22);
   final sampled = _resample(points, closed ? 72 : 64, closed: closed);
   final pressure = _averagePressure(raw);
   final duration = raw.last.t.clamp(0, 65535).toDouble();
 
   if (closed) {
-    final rectangle = _tryRectangle(sampled, bbox, diagonal, pressure, duration);
+    final rectangle = _tryRectangle(
+      sampled,
+      bbox,
+      diagonal,
+      pressure,
+      duration,
+    );
     if (rectangle != null) return rectangle;
     final ellipse = _tryEllipse(sampled, bbox, pressure, duration);
     if (ellipse != null) return ellipse;
@@ -144,11 +150,7 @@ List<_V> _resample(List<_V> points, int count, {required bool closed}) {
   return result;
 }
 
-RecognizedShape? _tryLine(
-  List<_V> points,
-  double pressure,
-  double duration,
-) {
+RecognizedShape? _tryLine(List<_V> points, double pressure, double duration) {
   final start = points.first;
   final end = points.last;
   final chord = end - start;
@@ -166,8 +168,7 @@ RecognizedShape? _tryLine(
   if (maxDeviation > chordLength * 0.07) return null;
   if (totalDeviation / points.length > chordLength * 0.028) return null;
   final samples = <_V>[
-    for (var index = 0; index < 12; index += 1)
-      start + chord * (index / 11),
+    for (var index = 0; index < 12; index += 1) start + chord * (index / 11),
   ];
   return RecognizedShape(
     kind: RecognizedShapeKind.line,
@@ -185,8 +186,9 @@ RecognizedShape? _tryArrow(
   if (simplified.length < 3 || simplified.length > 5) return null;
   final tip = simplified[simplified.length - 2];
   final headEnd = simplified.last;
-  final beforeTip =
-      simplified.length >= 3 ? simplified[simplified.length - 3] : simplified.first;
+  final beforeTip = simplified.length >= 3
+      ? simplified[simplified.length - 3]
+      : simplified.first;
   final incoming = (tip - beforeTip).normalized();
   final outgoing = (headEnd - tip).normalized();
   if (incoming.length < 0.5 || outgoing.length < 0.5) return null;
@@ -402,7 +404,11 @@ List<_V> _simplify(List<_V> points, double tolerance) {
     var maxDistance = 0.0;
     var farthest = -1;
     for (var index = first + 1; index < last; index += 1) {
-      final distance = _segmentDistance(points[index], points[first], points[last]);
+      final distance = _segmentDistance(
+        points[index],
+        points[first],
+        points[last],
+      );
       if (distance > maxDistance) {
         maxDistance = distance;
         farthest = index;
@@ -447,9 +453,7 @@ List<InkPoint> _toInk(List<_V> points, double pressure, double duration) {
         x: points[index].x,
         y: points[index].y,
         pressure: pressure,
-        t: (total < 1e-6
-                ? 0
-                : (lengths[index] / total * duration).round())
+        t: (total < 1e-6 ? 0 : (lengths[index] / total * duration).round())
             .clamp(0, 65535),
       ),
   ];

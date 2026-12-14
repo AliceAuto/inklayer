@@ -19,12 +19,7 @@ void main() {
       author: 'tester',
     );
 
-    final moved = translateStroke(
-      stroke: stroke,
-      id: 'new',
-      dx: 5,
-      dy: -3,
-    );
+    final moved = translateStroke(stroke: stroke, id: 'new', dx: 5, dy: -3);
 
     expect(moved.id, 'new');
     expect(moved.page, 2);

@@ -289,7 +289,10 @@ void main() {
     expect(captured.method, 'GET');
     expect(captured.url.path, '/api/v1/docs/d1/crop');
     expect(captured.url.queryParameters['page'], '2');
-    expect(captured.url.queryParameters['rect'], '10.000,20.000,300.000,400.000');
+    expect(
+      captured.url.queryParameters['rect'],
+      '10.000,20.000,300.000,400.000',
+    );
     expect(captured.url.queryParameters['format'], 'png');
     expect(captured.url.queryParameters['ink'], '1');
     expect(captured.url.queryParameters['annotations'], '1');

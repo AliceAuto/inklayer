@@ -390,7 +390,16 @@ fn crop_job(
     // white and key it out afterwards. This keeps anti-aliased text/ink edges
     // smooth and yields a genuinely transparent PNG for Obsidian.
     let image = cached_page_image(
-        pdfium, page_cache, path, page, epoch, ink_rev, render_w, render_h, false, annotations,
+        pdfium,
+        page_cache,
+        path,
+        page,
+        epoch,
+        ink_rev,
+        render_w,
+        render_h,
+        false,
+        annotations,
     )?;
     let image = if transparent {
         Arc::new(white_to_alpha((*image).clone()))

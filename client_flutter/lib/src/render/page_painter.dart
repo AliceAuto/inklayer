@@ -279,10 +279,7 @@ class InkOverlayPainter extends CustomPainter {
       }
       if (trail.points.length == 1) {
         path.addOval(
-          ui.Rect.fromCircle(
-            center: ui.Offset(first.x, first.y),
-            radius: 1.6,
-          ),
+          ui.Rect.fromCircle(center: ui.Offset(first.x, first.y), radius: 1.6),
         );
       }
       canvas.drawPath(

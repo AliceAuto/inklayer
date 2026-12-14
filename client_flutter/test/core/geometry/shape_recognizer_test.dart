@@ -47,11 +47,13 @@ void main() {
       final a = corners[edge];
       final b = corners[edge + 1];
       for (var index = 0; index < 20; index += 1) {
-        raw.add(_point(
-          a.x + (b.x - a.x) * index / 20,
-          a.y + (b.y - a.y) * index / 20,
-          raw.length * 10,
-        ));
+        raw.add(
+          _point(
+            a.x + (b.x - a.x) * index / 20,
+            a.y + (b.y - a.y) * index / 20,
+            raw.length * 10,
+          ),
+        );
       }
     }
     final shape = recognizeShape(raw);
@@ -95,8 +97,7 @@ void main() {
 
   test('recognizes a line with an arrow head', () {
     final raw = _line(<OffsetLike>[
-      for (var index = 0; index <= 20; index += 1)
-        OffsetLike(index * 5.0, 0),
+      for (var index = 0; index <= 20; index += 1) OffsetLike(index * 5.0, 0),
       for (var index = 1; index <= 8; index += 1)
         OffsetLike(100 - index * 2.5, index * 2.5),
     ]);

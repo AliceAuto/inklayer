@@ -487,12 +487,7 @@ class ViewerController extends ChangeNotifier {
     if (originals.isEmpty) return;
     final copies = <Stroke>[
       for (final stroke in originals)
-        translateStroke(
-          stroke: stroke,
-          id: const Uuid().v7(),
-          dx: 12,
-          dy: -12,
-        ),
+        translateStroke(stroke: stroke, id: const Uuid().v7(), dx: 12, dy: -12),
     ];
     try {
       for (final stroke in copies) {
@@ -1396,9 +1391,7 @@ class ViewerController extends ChangeNotifier {
       return;
     }
     try {
-      final originalIds = <String>[
-        for (final stroke in originals) stroke.id,
-      ];
+      final originalIds = <String>[for (final stroke in originals) stroke.id];
       final update = store.deleteIds(ids: originalIds);
       _sync?.sendLocalUpdate(update);
       for (final stroke in moved) {

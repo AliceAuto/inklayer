@@ -12,9 +12,7 @@ Future<File> saveExportedPng({
   required Uint8List bytes,
 }) async {
   final root = await _exportRoot();
-  final folder = Directory(
-    '${root.path}${Platform.pathSeparator}Vessel PDF',
-  );
+  final folder = Directory('${root.path}${Platform.pathSeparator}Vessel PDF');
   await folder.create(recursive: true);
   final file = await _uniqueFile(folder, docName, page, 'png');
   await file.writeAsBytes(bytes, flush: true);
@@ -27,9 +25,7 @@ Future<File> saveExportedSvg({
   required String svg,
 }) async {
   final root = await _exportRoot();
-  final folder = Directory(
-    '${root.path}${Platform.pathSeparator}Vessel PDF',
-  );
+  final folder = Directory('${root.path}${Platform.pathSeparator}Vessel PDF');
   await folder.create(recursive: true);
   final file = await _uniqueFile(folder, docName, page, 'svg');
   await file.writeAsString(svg, flush: true);

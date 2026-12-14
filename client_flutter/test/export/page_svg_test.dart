@@ -7,7 +7,11 @@ import 'package:inklayer_flutter/src/export/page_svg.dart';
 
 void main() {
   test('builds an SVG with background, vector stroke and escaped text', () {
-    final box = PageBox(index: 1, crop: const <double>[0, 0, 100, 50], rotation: Rotation.r0);
+    final box = PageBox(
+      index: 1,
+      crop: const <double>[0, 0, 100, 50],
+      rotation: Rotation.r0,
+    );
     final stroke = Stroke(
       id: 's1',
       page: 1,
@@ -51,7 +55,11 @@ void main() {
   });
 
   test('omits the background image when none is supplied', () {
-    final box = PageBox(index: 1, crop: const <double>[0, 0, 10, 10], rotation: Rotation.r0);
+    final box = PageBox(
+      index: 1,
+      crop: const <double>[0, 0, 10, 10],
+      rotation: Rotation.r0,
+    );
     final svg = buildPageSvg(
       transformer: CoordTransformer(box),
       strokes: const <Stroke>[],
