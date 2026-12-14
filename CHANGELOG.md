@@ -21,6 +21,21 @@
 - 系统菜单 / 拖放打开
 - 更多真实手写笔设备的延迟与掌压验收
 
+## [0.4.46] - 2026-12-14
+
+### Added
+
+- 服务端托管副本：`POST /api/v1/docs/import` 上传 PDF 到 `INKLAYER_DATA_DIR/managed`，
+  `GET /api/v1/docs/{id}/download` 下载烘焙后的 PDF。
+- Obsidian 插件：上传/下载命令、`自动同步 PDF` 设置、目录监听自动上传、`ink_rev` 变化自动下载替换。
+- 回传循环抑制：`localHash` + 10 秒写保护；已绑定文件被外部修改时跳过自动上传并提示冲突。
+
+### Performance
+
+- 已提交笔迹改为 48 笔一个缓存 Picture，追加笔画只重录最后一个 chunk，不再整页重录。
+- PDF 底图层从监听整个 controller 改为监听 `viewportRevision + committedRevision + tile revision`，
+  橡皮悬停、激光淡出、套索预览不再触发瓦片/底图重绘。
+
 ## [0.4.45] - 2026-12-14
 
 ### Added
@@ -241,7 +256,8 @@
 - 机器可读协议契约与架构决策记录。
 - 坐标变换、笔迹几何、同步与烘焙测试基线。
 
-[Unreleased]: https://github.com/AliceAuto/vessel-pdf/compare/v0.4.45...HEAD
+[Unreleased]: https://github.com/AliceAuto/vessel-pdf/compare/v0.4.46...HEAD
+[0.4.46]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.46
 [0.4.45]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.45
 [0.4.44]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.44
 [0.4.43]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.43

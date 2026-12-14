@@ -14,8 +14,8 @@ body:
     id: version
     attributes:
       label: Vessel PDF 版本
-      description: 设置/关于页或安装包文件名，例如 0.4.45
-      placeholder: 0.4.45
+      description: 设置/关于页或安装包文件名，例如 0.4.46
+      placeholder: 0.4.46
     validations:
       required: true
 

@@ -2,13 +2,13 @@
 !include "MUI2.nsh"
 
 !ifndef APP_VERSION
-  !define APP_VERSION "0.4.45"
+  !define APP_VERSION "0.4.46"
 !endif
 !ifndef SOURCE_DIR
   !define SOURCE_DIR "D:\VesselPDFBuild\stage"
 !endif
 !ifndef OUT_FILE
-  !define OUT_FILE "D:\VesselPDFBuild\VesselPDF_0.4.45_x64-setup.exe"
+  !define OUT_FILE "D:\VesselPDFBuild\VesselPDF_0.4.46_x64-setup.exe"
 !endif
 !ifndef ICON_FILE
   !define ICON_FILE "D:\VesselPDFBuild\app.ico"
