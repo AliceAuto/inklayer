@@ -133,3 +133,11 @@
 
 说明：分块上传在高速本机回环下比单请求慢，但请求体只有 4 MB、可查询 offset 续传；
 适合跨网络/移动端的大文件。服务端上传状态是内存态，重启后需重新上传（临时文件 1 小时后清理）。
+
+### 客户端流式上传（2026-12-15 晚）
+
+- Obsidian 桌面端 >8 MB 的 PDF 不再 `readBinary` 整文件进内存；
+- 通过 Node `fs` 按 4 MB 分块读取 + `fs.promises.open/read`，逐块 PUT；
+- 上传完成后流式计算 SHA-256 写入 `localHash`；
+- 移动端或 Node API 不可用时回退原 `readBinary + requestUrl` 分块发送；
+- 已绑定文件自动同步时也改用流式 hash，避免重复读取整份大文件。

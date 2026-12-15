@@ -21,6 +21,7 @@ const {
   PluginSettingTab,
   Setting,
   Notice,
+  Platform,
   TFile,
   requestUrl,
   setIcon,
@@ -287,20 +288,189 @@ class VesselPdfSyncPlugin extends Plugin {
   }
 
   async autoUploadNow(file) {
-    let bytes;
-    try {
-      bytes = await this.app.vault.adapter.readBinary(file.path);
-    } catch (_) {
-      return;
-    }
-    const hash = await this.hashBytes(bytes);
     const binding = this.bindingFor(file);
     if (binding) {
+      const size = await this.fileSize(file);
+      let hash;
+      try {
+        if (size > 8 * 1024 * 1024 && this.canUseNodeFs()) {
+          hash = await this.streamFileHash(file);
+        } else {
+          const bytes = await this.app.vault.adapter.readBinary(file.path);
+          hash = await this.hashBytes(bytes);
+        }
+      } catch (_) {
+        return;
+      }
       if (binding.localHash && binding.localHash === hash) return;
       if (binding.managed) this.notifyConflict(file);
       return;
     }
-    await this.uploadBytes(file, bytes, hash, { silent: true });
+    await this.uploadFileFromVault(file, { silent: true });
+  }
+
+  canUseNodeFs() {
+    try {
+      return Boolean(Platform && Platform.isDesktopApp) && typeof require === "function";
+    } catch (_) {
+      return false;
+    }
+  }
+
+  async fileSize(file) {
+    if (file && file.stat && Number.isFinite(file.stat.size)) return file.stat.size;
+    try {
+      const stat = await this.app.vault.adapter.stat(file.path);
+      if (stat && Number.isFinite(stat.size)) return stat.size;
+    } catch (_) {}
+    return 0;
+  }
+
+  async streamFileHash(file) {
+    if (!this.canUseNodeFs()) {
+      const bytes = await this.app.vault.adapter.readBinary(file.path);
+      return this.hashBytes(bytes);
+    }
+    try {
+      const fs = require("fs");
+      const crypto = require("crypto");
+      const absolute = this.app.vault.adapter.getFullPath
+        ? this.app.vault.adapter.getFullPath(file.path)
+        : file.path;
+      const handle = await fs.promises.open(absolute, "r");
+      const hasher = crypto.createHash("sha256");
+      const buffer = Buffer.alloc(4 * 1024 * 1024);
+      let position = 0;
+      try {
+        while (true) {
+          const { bytesRead } = await handle.read(buffer, 0, buffer.length, position);
+          if (!bytesRead) break;
+          hasher.update(buffer.subarray(0, bytesRead));
+          position += bytesRead;
+        }
+      } finally {
+        await handle.close();
+      }
+      return hasher.digest("hex");
+    } catch (_) {
+      const bytes = await this.app.vault.adapter.readBinary(file.path);
+      return this.hashBytes(bytes);
+    }
+  }
+
+  async uploadLargeFile(file, total) {
+    const base = trimUrl(this.settings.serverUrl);
+    const headers = { Authorization: `Bearer ${this.settings.token}` };
+    const initResponse = await withTimeout(
+      requestUrl({
+        url: `${base}/api/v1/uploads`,
+        method: "POST",
+        headers: { ...headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ name: file.name, total_bytes: total }),
+        throw: false,
+      }),
+      30000,
+      "初始化分块上传",
+    );
+    if (initResponse.status !== 200) {
+      const detail = initResponse.json && initResponse.json.error && initResponse.json.error.message;
+      throw new Error(detail || `HTTP ${initResponse.status}`);
+    }
+    const uploadId = initResponse.json.upload_id;
+    const chunkSize = Math.max(65536, Number(initResponse.json.chunk_size) || 4 * 1024 * 1024);
+    let received = Number(initResponse.json.received) || 0;
+    const fs = require("fs");
+    const absolute = this.app.vault.adapter.getFullPath
+      ? this.app.vault.adapter.getFullPath(file.path)
+      : file.path;
+    const handle = await fs.promises.open(absolute, "r");
+    const refreshStatus = async () => {
+      const result = await requestUrl({
+        url: `${base}/api/v1/uploads/${encodeURIComponent(uploadId)}`,
+        method: "GET",
+        headers,
+        throw: false,
+      });
+      if (result.status === 200) received = Number(result.json.received) || received;
+    };
+    try {
+      while (received < total) {
+        const length = Math.min(chunkSize, total - received);
+        const buffer = Buffer.alloc(length);
+        const { bytesRead } = await handle.read(buffer, 0, length, received);
+        if (!bytesRead) throw new Error("本地文件提前结束");
+        const body = buffer.buffer.slice(
+          buffer.byteOffset,
+          buffer.byteOffset + bytesRead,
+        );
+        let advanced = false;
+        let lastError = null;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          try {
+            const response = await withTimeout(
+              requestUrl({
+                url: `${base}/api/v1/uploads/${encodeURIComponent(uploadId)}/chunk?offset=${received}`,
+                method: "PUT",
+                headers: { ...headers, "Content-Type": "application/octet-stream" },
+                body,
+                throw: false,
+              }),
+              180000,
+              "上传分块",
+            );
+            if (response.status === 200) {
+              received = Number(response.json.received) || received + bytesRead;
+              advanced = true;
+              break;
+            }
+            if (response.status === 409) {
+              await refreshStatus();
+              advanced = true;
+              break;
+            }
+            lastError = new Error(`HTTP ${response.status}`);
+          } catch (error) {
+            lastError = error;
+            await refreshStatus();
+          }
+        }
+        if (!advanced) throw lastError || new Error("分块上传失败");
+      }
+    } finally {
+      await handle.close().catch(() => {});
+    }
+    const complete = await withTimeout(
+      requestUrl({
+        url: `${base}/api/v1/uploads/${encodeURIComponent(uploadId)}/complete`,
+        method: "POST",
+        headers,
+        throw: false,
+      }),
+      300000,
+      "完成上传",
+    );
+    if (complete.status !== 200) {
+      const detail = complete.json && complete.json.error && complete.json.error.message;
+      throw new Error(detail || `HTTP ${complete.status}`);
+    }
+    return complete.json || {};
+  }
+
+  async rememberUploaded(file, doc, hash, options = {}) {
+    if (!doc.doc_id) throw new Error("服务端未返回 doc_id");
+    this.settings.bindings[file.path] = {
+      docId: doc.doc_id,
+      inkRev: Number(doc.ink_rev) || 0,
+      localHash: hash,
+      managed: true,
+      updatedAt: Date.now(),
+    };
+    this.conflictNotices.delete(file.path);
+    await this.saveData(this.settings);
+    if (!options.silent) {
+      new Notice(`Vessel PDF：已绑定托管副本 ${doc.doc_id.slice(0, 12)}…`);
+    }
+    return this.settings.bindings[file.path];
   }
 
   async uploadSingle(file, bytes) {
@@ -418,25 +588,32 @@ class VesselPdfSyncPlugin extends Plugin {
     return complete.json || {};
   }
 
+  async uploadFileFromVault(file, options = {}) {
+    const size = await this.fileSize(file);
+    if (size > 8 * 1024 * 1024 && this.canUseNodeFs()) {
+      try {
+        const doc = await this.uploadLargeFile(file, size);
+        const hash = await this.streamFileHash(file);
+        return this.rememberUploaded(file, doc, hash, options);
+      } catch (error) {
+        if (error && error.nodeFallback) {
+          // fall through to the ArrayBuffer path below
+        } else {
+          throw error;
+        }
+      }
+    }
+    const bytes = await this.app.vault.adapter.readBinary(file.path);
+    const hash = await this.hashBytes(bytes);
+    return this.uploadBytes(file, bytes, hash, options);
+  }
+
   async uploadBytes(file, bytes, hash, options = {}) {
     const doc =
       bytes.byteLength > 8 * 1024 * 1024
         ? await this.uploadChunked(file, bytes)
         : await this.uploadSingle(file, bytes);
-    if (!doc.doc_id) throw new Error("服务端未返回 doc_id");
-    this.settings.bindings[file.path] = {
-      docId: doc.doc_id,
-      inkRev: Number(doc.ink_rev) || 0,
-      localHash: hash,
-      managed: true,
-      updatedAt: Date.now(),
-    };
-    this.conflictNotices.delete(file.path);
-    await this.saveData(this.settings);
-    if (!options.silent) {
-      new Notice(`Vessel PDF：已绑定托管副本 ${doc.doc_id.slice(0, 12)}…`);
-    }
-    return this.settings.bindings[file.path];
+    return this.rememberUploaded(file, doc, hash, options);
   }
 
   async downloadManagedPdf(file, docId, inkRev, options = {}) {
@@ -510,9 +687,7 @@ class VesselPdfSyncPlugin extends Plugin {
         continue;
       }
       try {
-        const bytes = await this.app.vault.adapter.readBinary(file.path);
-        const hash = await this.hashBytes(bytes);
-        await this.uploadBytes(file, bytes, hash, { silent: true });
+        await this.uploadFileFromVault(file, { silent: true });
         uploaded += 1;
       } catch (error) {
         console.warn("Vessel PDF scan upload failed", file.path, error);
@@ -553,9 +728,7 @@ class VesselPdfSyncPlugin extends Plugin {
     }
     try {
       new Notice("Vessel PDF：正在上传 PDF…");
-      const bytes = await this.app.vault.adapter.readBinary(file.path);
-      const hash = await this.hashBytes(bytes);
-      await this.uploadBytes(file, bytes, hash);
+      await this.uploadFileFromVault(file);
       this.target = null;
     } catch (error) {
       new Notice(`Vessel PDF 上传失败：${describeError(error)}`, 8000);

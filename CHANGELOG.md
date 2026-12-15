@@ -10,6 +10,7 @@
 
 ### Added
 
+- Obsidian 桌面端大文件流式分块读取上传（Node fs，避免整文件进内存），移动端回退 ArrayBuffer。
 - 分块/可续传上传 API `/api/v1/uploads`（init/status/chunk/complete/abort）；
   Obsidian 插件 >8 MB 自动分块上传，失败重试并按 offset 续传。
 - 服务端流式 PDF 上传（不把整个 body 放进内存）、持久化全页缩略图缓存、
