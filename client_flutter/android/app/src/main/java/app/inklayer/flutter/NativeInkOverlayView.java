@@ -52,6 +52,7 @@ public class NativeInkOverlayView extends View {
 
     private boolean hasPoint = false;
     private double lastX = 0, lastY = 0, lastP = 0.5, lastDrawP = 0.5;
+    private float lastViewX = 0, lastViewY = 0;
     private double firstX = 0, firstY = 0, firstP = 0.5;
     private long downTimeMs = 0;
     private long lastLiveMs = 0;
@@ -247,14 +248,18 @@ public class NativeInkOverlayView extends View {
             firstY = lastY = canonicalY;
             firstP = lastP = p;
             lastDrawP = drawP;
+            lastViewX = viewX;
+            lastViewY = viewY;
             addFlatPoint(canonicalX, canonicalY, p, t);
             return;
         }
-        final double ddx = canonicalX - lastX;
-        final double ddy = canonicalY - lastY;
-        if (ddx * ddx + ddy * ddy < 0.0025) {
+        final float ddxView = viewX - lastViewX;
+        final float ddyView = viewY - lastViewY;
+        if (ddxView * ddxView + ddyView * ddyView < 0.0625f) {
             return;
         }
+        lastViewX = viewX;
+        lastViewY = viewY;
         final double avgP = (lastDrawP + drawP) * 0.5;
         int bucket = (int) Math.floor(avgP * BUCKETS);
         if (bucket < 0) bucket = 0;

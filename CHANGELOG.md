@@ -30,6 +30,16 @@
 - 系统菜单 / 拖放打开
 - 更多真实手写笔设备的延迟与掌压验收
 
+## [0.4.54] - 2026-12-15
+
+### Performance
+
+- 笔迹采样去重改为屏幕空间 0.25 px：高倍缩放下不过度密集，低倍缩放下减少冗余点；
+  Android 原生 overlay 同样按 view 像素去重。
+- 采样时间戳直接使用 pointer event 的 `timeStamp`，不再每个采样调用 `DateTime.now()`。
+- 汇总此前服务端/插件优化：500 MB 流式与可续传上传、manifest/pages 缓存、
+  渲染优先级队列、持久化缩略图缓存、插件桌面端流式读取。
+
 ## [0.4.53] - 2026-12-15
 
 ### Performance
@@ -332,7 +342,8 @@
 - 机器可读协议契约与架构决策记录。
 - 坐标变换、笔迹几何、同步与烘焙测试基线。
 
-[Unreleased]: https://github.com/AliceAuto/vessel-pdf/compare/v0.4.53...HEAD
+[Unreleased]: https://github.com/AliceAuto/vessel-pdf/compare/v0.4.54...HEAD
+[0.4.54]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.54
 [0.4.53]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.53
 [0.4.52]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.52
 [0.4.51]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.51

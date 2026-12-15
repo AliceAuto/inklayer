@@ -234,7 +234,7 @@ class ViewerController extends ChangeNotifier {
   bool _penActive = false;
   int _lastPenAt = 0;
   double? _pressureEma;
-  int _strokeStartedAt = 0;
+  int _strokeStartMicros = 0;
   ActiveInk? _active;
   Pt? _eraserHover;
   final List<Pt> _lasso = <Pt>[];
@@ -1264,10 +1264,13 @@ class ViewerController extends ChangeNotifier {
     );
     if (sample == null) return;
     final last = active.points.isEmpty ? null : active.points.last;
-    if (last != null &&
-        math.pow(sample.x - last.x, 2) + math.pow(sample.y - last.y, 2) <
-            0.0025) {
-      return;
+    if (last != null) {
+      // 0.25 CSS px dedupe in screen space. Canonical 0.05 pt was too dense
+      // at high zoom and too sparse when zoomed out.
+      final minDistance = 0.25 / transformer.scale;
+      final dx = sample.x - last.x;
+      final dy = sample.y - last.y;
+      if (dx * dx + dy * dy < minDistance * minDistance) return;
     }
     active.addPoint(sample);
     if (active.points.length >= _maxActivePoints) {
@@ -1689,7 +1692,7 @@ class ViewerController extends ChangeNotifier {
       width: brushes.widthFor(_tool),
       startedAt: DateTime.now().millisecondsSinceEpoch,
     );
-    _strokeStartedAt = DateTime.now().millisecondsSinceEpoch;
+    _strokeStartMicros = event.timeStamp.inMicroseconds;
     _pressureEma = null;
     _predictor.clear();
     _predictionHorizonMs = _frameDurationMs();
@@ -1773,12 +1776,15 @@ class ViewerController extends ChangeNotifier {
       pressure = event.pressure > 0 ? event.pressure : 0.5;
     }
     pressure = _shapePressure(pressure);
-    final elapsed = DateTime.now().millisecondsSinceEpoch - _strokeStartedAt;
+    final elapsed =
+        ((event.timeStamp.inMicroseconds - _strokeStartMicros) / 1000)
+            .round()
+            .clamp(0, 65535);
     return InkPoint(
       x: quantize(canonical.x),
       y: quantize(canonical.y),
       pressure: pressure.clamp(0.0, 1.0).toDouble(),
-      t: elapsed.clamp(0, 65535),
+      t: elapsed,
     );
   }
 
@@ -1979,7 +1985,6 @@ class ViewerController extends ChangeNotifier {
     for (final point in points) {
       active.addPoint(point.copyWith(pressure: _shapePressure(point.pressure)));
     }
-    _strokeStartedAt = now;
     _pressureEma = null;
     _predictor.clear();
     _strokeTimedSamples.clear();

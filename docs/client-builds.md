@@ -39,8 +39,8 @@ build/windows/x64/runner/Release/
 生成 NSIS 安装包（需要 `makensis`）：
 
 ```bash
-powershell -ExecutionPolicy Bypass -File ../scripts/build-flutter-installer.ps1 -Version 0.4.53
-# artifacts/VesselPDF_0.4.53_x64-setup.exe
+powershell -ExecutionPolicy Bypass -File ../scripts/build-flutter-installer.ps1 -Version 0.4.54
+# artifacts/VesselPDF_0.4.54_x64-setup.exe
 ```
 
 安装包会注册 `vesselpdf://` 与兼容的 `inklayer://` 协议、开始菜单/桌面快捷方式和卸载项，安装到当前用户目录。
@@ -116,8 +116,8 @@ dart format lib/src/rust
 
 ## 版本与发布
 
-版本号以 `client_flutter/pubspec.yaml` 为准，例如 `0.4.53+63`
-（`versionName=0.4.53`，`versionCode=63`）。发版前同步：
+版本号以 `client_flutter/pubspec.yaml` 为准，例如 `0.4.54+64`
+（`versionName=0.4.54`，`versionCode=64`）。发版前同步：
 
 1. `client_flutter/pubspec.yaml` 的 `version`；
 2. `client_flutter/lib/src/platform/updates.dart` 的 `defaultValue`；
@@ -128,7 +128,7 @@ dart format lib/src/rust
 构建后发布自托管通道：
 
 ```bash
-node scripts/publish-flutter-release.mjs 0.4.53 --notes "修复 ..."
+node scripts/publish-flutter-release.mjs 0.4.54 --notes "修复 ..."
 ```
 
 脚本把安装包/APK 复制到 `releases/` 并生成 `latest-flutter.json`（含 SHA-256）。
