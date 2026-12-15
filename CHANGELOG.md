@@ -10,6 +10,10 @@
 
 ### Added
 
+- 服务端流式 PDF 上传（不把整个 body 放进内存）、持久化全页缩略图缓存、
+  `/crop` 支持 0.1–6.0 缩放（页面总览缩略图从约 408 KB 降到 67 KB）。
+- 500 MB / 520 页 PDF 压测记录见 `docs/performance.md`。
+
 - 短时效 `/edit` 签名链接与 `scripts/create-edit-link.mjs`：没有本地客户端也能从浏览器触发远程编辑。
 - `scripts/backup.mjs` / `backup-verify.mjs` 与备份恢复文档。
 - CI 增加 Windows release 构建与 Android arm64 debug APK 构建。

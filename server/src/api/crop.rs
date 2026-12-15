@@ -26,7 +26,7 @@ pub async fn crop(
 ) -> Result<Response, ApiError> {
     let page_info = super::tiles::load_page(&state, &doc_id, query.page).await?;
     let rect = parse_rect(&query.rect)?;
-    let scale = query.scale.unwrap_or(2.0).clamp(0.5, 6.0);
+    let scale = query.scale.unwrap_or(2.0).clamp(0.1, 6.0);
     let pad_ratio = query.pad.unwrap_or(0.04).clamp(0.0, 0.2);
     let format = query.format.as_deref().unwrap_or("png");
     if format != "png" && format != "webp" {
@@ -97,9 +97,46 @@ pub async fn crop(
         }
     }
 
+    let fmt = format.to_string();
+    let cacheable = scale <= 0.35
+        && !transparent
+        && display_rect[0] <= 0.5
+        && display_rect[1] <= 0.5
+        && (display_rect[0] + display_rect[2] - display_w).abs() < 1.0
+        && (display_rect[1] + display_rect[3] - display_h).abs() < 1.0;
+    let thumb_cache = if cacheable {
+        Some(
+            state
+                .config
+                .data_dir
+                .join("thumbnail-cache")
+                .join(&row.doc_id)
+                .join(format!(
+                    "p{}-e{}-r{}-a{}-t{}-s{:.2}.{}",
+                    query.page, epoch, ink_rev, annotations as u8, transparent as u8, scale, fmt
+                )),
+        )
+    } else {
+        None
+    };
+    if let Some(cache_path) = &thumb_cache {
+        if let Ok(cached) = tokio::fs::read(cache_path).await {
+            if !cached.is_empty() {
+                return Ok(build_image_response(
+                    cached,
+                    format,
+                    &etag,
+                    ink_rev,
+                    wait_for_bake,
+                    rect,
+                    pad,
+                ));
+            }
+        }
+    }
+
     let pool = state.render_or_unavailable()?;
     let path = std::path::PathBuf::from(&row.path);
-    let fmt = format.to_string();
     let bytes = tokio::task::spawn_blocking(move || {
         let image = pool.render_crop(
             &path,
@@ -123,6 +160,42 @@ pub async fn crop(
     .map_err(|error| ApiError::Internal(error.into()))?
     .map_err(|error| ApiError::RenderUnavailable(error.to_string()))?;
 
+    if let Some(cache_path) = &thumb_cache {
+        if let Some(parent) = cache_path.parent() {
+            if tokio::fs::create_dir_all(parent).await.is_ok() {
+                let temp = cache_path.with_extension(format!(
+                    "{}.tmp",
+                    cache_path
+                        .extension()
+                        .and_then(|value| value.to_str())
+                        .unwrap_or("png")
+                ));
+                if tokio::fs::write(&temp, &bytes).await.is_ok() {
+                    let _ = tokio::fs::rename(&temp, cache_path).await;
+                }
+            }
+        }
+    }
+    Ok(build_image_response(
+        bytes,
+        format,
+        &etag,
+        ink_rev,
+        wait_for_bake,
+        rect,
+        pad,
+    ))
+}
+
+fn build_image_response(
+    bytes: Vec<u8>,
+    format: &str,
+    etag: &str,
+    ink_rev: u64,
+    wait_for_bake: bool,
+    rect: [f32; 4],
+    pad: f32,
+) -> Response {
     let mut response = bytes.into_response();
     let headers = response.headers_mut();
     headers.insert(
@@ -135,7 +208,7 @@ pub async fn crop(
     );
     headers.insert(
         header::ETAG,
-        HeaderValue::from_str(&etag).unwrap_or_else(|_| HeaderValue::from_static("")),
+        HeaderValue::from_str(etag).unwrap_or_else(|_| HeaderValue::from_static("")),
     );
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     headers.insert(
@@ -158,7 +231,7 @@ pub async fn crop(
         ))
         .unwrap_or_else(|_| HeaderValue::from_static("")),
     );
-    Ok(response)
+    response
 }
 
 fn parse_rect(input: &str) -> Result<[f32; 4], ApiError> {

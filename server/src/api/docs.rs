@@ -2,17 +2,19 @@ use crate::doc_index::{self, DocRow};
 use crate::error::ApiError;
 use crate::pdf::geometry::{extract_pages, page_box_sig};
 use crate::state::AppState;
-use axum::body::{Body, Bytes};
+use axum::body::Body;
 use axum::extract::{Path, Query, State};
-use axum::http::{header, HeaderValue, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::Response;
 use axum::Json;
+use futures_util::StreamExt;
 use lopdf::Document;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::io::AsyncWriteExt;
 
 #[derive(Debug, Deserialize)]
 pub struct ListQuery {
@@ -191,22 +193,20 @@ pub async fn by_path(
 pub async fn import(
     State(state): State<Arc<AppState>>,
     Query(query): Query<ImportQuery>,
-    body: Bytes,
+    headers: HeaderMap,
+    body: Body,
 ) -> Result<Json<Value>, ApiError> {
-    let size = body.len() as u64;
-    if size == 0 {
-        return Err(ApiError::BadRequest("uploaded PDF is empty".to_string()));
-    }
-    if size > state.config.max_file_bytes {
-        return Err(ApiError::BadRequest(format!(
-            "uploaded PDF exceeds max_file_bytes ({})",
-            state.config.max_file_bytes
-        )));
-    }
-    if !body.starts_with(b"%PDF-") {
-        return Err(ApiError::BadRequest(
-            "uploaded bytes are not a PDF".to_string(),
-        ));
+    if let Some(length) = headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok())
+    {
+        if length > state.config.max_file_bytes {
+            return Err(ApiError::BadRequest(format!(
+                "uploaded PDF exceeds max_file_bytes ({})",
+                state.config.max_file_bytes
+            )));
+        }
     }
 
     let managed = state.config.data_dir.join("managed");
@@ -214,9 +214,56 @@ pub async fn import(
         .await
         .map_err(|error| ApiError::Internal(error.into()))?;
     let temp = managed.join(format!("upload-{}.pdf", uuid::Uuid::new_v4()));
-    tokio::fs::write(&temp, &body)
+    let mut file = tokio::fs::File::create(&temp)
         .await
         .map_err(|error| ApiError::Internal(error.into()))?;
+    let mut stream = body.into_data_stream();
+    let mut size = 0u64;
+    let mut prefix = Vec::with_capacity(5);
+    while let Some(chunk) = stream.next().await {
+        let chunk = match chunk {
+            Ok(chunk) => chunk,
+            Err(error) => {
+                let _ = tokio::fs::remove_file(&temp).await;
+                return Err(ApiError::BadRequest(format!(
+                    "upload stream failed: {error}"
+                )));
+            }
+        };
+        size = size.saturating_add(chunk.len() as u64);
+        if size > state.config.max_file_bytes {
+            drop(file);
+            let _ = tokio::fs::remove_file(&temp).await;
+            return Err(ApiError::BadRequest(format!(
+                "uploaded PDF exceeds max_file_bytes ({})",
+                state.config.max_file_bytes
+            )));
+        }
+        if prefix.len() < 5 {
+            let take = (5 - prefix.len()).min(chunk.len());
+            prefix.extend_from_slice(&chunk[..take]);
+        }
+        if let Err(error) = file.write_all(&chunk).await {
+            drop(file);
+            let _ = tokio::fs::remove_file(&temp).await;
+            return Err(ApiError::Internal(error.into()));
+        }
+    }
+    if let Err(error) = file.flush().await {
+        let _ = tokio::fs::remove_file(&temp).await;
+        return Err(ApiError::Internal(error.into()));
+    }
+    drop(file);
+    if size == 0 {
+        let _ = tokio::fs::remove_file(&temp).await;
+        return Err(ApiError::BadRequest("uploaded PDF is empty".to_string()));
+    }
+    if prefix.as_slice() != b"%PDF-" {
+        let _ = tokio::fs::remove_file(&temp).await;
+        return Err(ApiError::BadRequest(
+            "uploaded bytes are not a PDF".to_string(),
+        ));
+    }
 
     let inspected = match doc_index::inspect_file(&temp, state.config.max_file_bytes) {
         Ok(value) => value,

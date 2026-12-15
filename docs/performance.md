@@ -83,3 +83,29 @@
 - `/api/v1/docs/import` 仍把整个上传体放入内存（`Bytes`），503 MB 可承受，1–2 GB
   需要改成流式上传/边收边 disk hash。
 - 客户端插件上传使用 `readBinary` + `requestUrl`，大文件会占同等内存；后续做分块上传。
+
+## 第二轮优化（2026-12-15）
+
+实际补上的三项：
+
+1. **流式上传**
+   - `/api/v1/docs/import` 不再用 `Bytes` 整份进内存；
+   - 按 body 数据块写入临时文件，边写边计数、检查 `%PDF-` 与 `max_file_bytes`；
+   - 上传 503 MB 后服务端工作集约 32 MB（之前上传后约 300 MB）。
+
+2. **缩略图 scale 下限**
+   - `/crop` 原来把 `scale=0.22` clamp 到 0.5；页面总览实际渲染 297px 宽；
+   - 下限改为 0.1 后，500 MB 图片页缩略图从 100–110 ms 降到 35–61 ms，
+     文件从约 408 KB 降到约 67 KB。
+
+3. **持久化缩略图缓存**
+   - 全页、小比例缩略图写入 `INKLAYER_DATA_DIR/thumbnail-cache/<doc_id>/`；
+   - 缓存键含 page / epoch / ink_rev / annotations / scale / format；
+   - 实测缓存命中 2–4 ms；服务端重启后仍命中。
+
+剩余：
+
+- 客户端插件上传仍把整文件读入 ArrayBuffer；需要分块上传；
+- `inspect_file` 仍用 lopdf 整份解析 500 MB；
+- 渲染 worker 单进程，缩略图/瓦片共用队列；
+- 客户端 500 MB UI 交互仍未做真实计时。
