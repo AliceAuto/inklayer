@@ -65,15 +65,9 @@ pub async fn manifest(
     Path(doc_id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     let row = load_row(&state, &doc_id).await?;
-    let path = PathBuf::from(&row.path);
-    let file = path.clone();
-    let manifest = tokio::task::spawn_blocking(move || -> Result<Value, ApiError> {
-        let bytes = std::fs::read(&file).map_err(ApiError::from)?;
-        let doc = Document::load_mem(&bytes)
-            .map_err(|error| ApiError::BadRequest(format!("pdf parse failed: {error}")))?;
-        let pages = extract_pages(&doc)
-            .map_err(|error| ApiError::BadRequest(format!("page geometry failed: {error}")))?;
-        let pages_json: Vec<Value> = pages
+    let cached_pages = crate::doc_index::pages_for_doc(&state.pool, &doc_id).await?;
+    if !cached_pages.is_empty() && cached_pages.len() as i64 == row.page_count {
+        let pages_json: Vec<Value> = cached_pages
             .iter()
             .map(|page| {
                 let (display_w, display_h) = page.display_size();
@@ -85,25 +79,70 @@ pub async fn manifest(
                     "display_height": display_h,
                     "cropbox": page.crop,
                     "rotation": page.rotation,
-                    "object_id": page.object_id.0,
+                    "object_id": "",
                 })
             })
             .collect();
-        Ok(json!({
+        return Ok(Json(json!({
             "doc_id": row.doc_id,
             "path": row.path,
-            "page_count": pages.len(),
+            "page_count": cached_pages.len(),
             "pages": pages_json,
-            "page_box_sig": page_box_sig(&pages),
+            "page_box_sig": row.page_box_sig,
             "content_hash": row.current_hash,
             "epoch": row.epoch,
             "ink_rev": row.ink_rev,
-            "pdf_size": bytes.len(),
+            "pdf_size": row.byte_size,
             "status": row.status,
-        }))
-    })
+        })));
+    }
+    let path = PathBuf::from(&row.path);
+    let file = path.clone();
+    let pool = state.pool.clone();
+    let manifest = tokio::task::spawn_blocking(
+        move || -> Result<(Value, Vec<crate::pdf::geometry::PageBox>), ApiError> {
+            let bytes = std::fs::read(&file).map_err(ApiError::from)?;
+            let doc = Document::load_mem(&bytes)
+                .map_err(|error| ApiError::BadRequest(format!("pdf parse failed: {error}")))?;
+            let pages = extract_pages(&doc)
+                .map_err(|error| ApiError::BadRequest(format!("page geometry failed: {error}")))?;
+            let pages_json: Vec<Value> = pages
+                .iter()
+                .map(|page| {
+                    let (display_w, display_h) = page.display_size();
+                    json!({
+                        "index": page.index,
+                        "width": page.width(),
+                        "height": page.height(),
+                        "display_width": display_w,
+                        "display_height": display_h,
+                        "cropbox": page.crop,
+                        "rotation": page.rotation,
+                        "object_id": page.object_id.0,
+                    })
+                })
+                .collect();
+            Ok((
+                json!({
+                    "doc_id": row.doc_id,
+                    "path": row.path,
+                    "page_count": pages.len(),
+                    "pages": pages_json,
+                    "page_box_sig": page_box_sig(&pages),
+                    "content_hash": row.current_hash,
+                    "epoch": row.epoch,
+                    "ink_rev": row.ink_rev,
+                    "pdf_size": bytes.len(),
+                    "status": row.status,
+                }),
+                pages,
+            ))
+        },
+    )
     .await
     .map_err(|error| ApiError::Internal(error.into()))??;
+    let (manifest, pages) = manifest;
+    let _ = crate::doc_index::replace_pages(&pool, &doc_id, &pages).await;
     Ok(Json(manifest))
 }
 

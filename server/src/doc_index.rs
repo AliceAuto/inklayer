@@ -335,6 +335,30 @@ pub async fn set_status(
     Ok(())
 }
 
+pub async fn pages_for_doc(
+    pool: &SqlitePool,
+    doc_id: &str,
+) -> sqlx::Result<Vec<crate::pdf::geometry::PageBox>> {
+    let rows: Vec<(i64, f64, f64, f64, f64, i64)> = sqlx::query_as(
+        "SELECT page_no, x0, y0, x1, y1, rotation FROM pages
+         WHERE doc_id = ?1 ORDER BY page_no",
+    )
+    .bind(doc_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(
+            |(page_no, x0, y0, x1, y1, rotation)| crate::pdf::geometry::PageBox {
+                index: page_no as u32,
+                object_id: (0, 0),
+                crop: [x0 as f32, y0 as f32, x1 as f32, y1 as f32],
+                rotation: rotation as u16,
+            },
+        )
+        .collect())
+}
+
 pub async fn replace_pages(
     pool: &SqlitePool,
     doc_id: &str,
