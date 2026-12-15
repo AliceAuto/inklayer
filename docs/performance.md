@@ -109,3 +109,27 @@
 - `inspect_file` 仍用 lopdf 整份解析 500 MB；
 - 渲染 worker 单进程，缩略图/瓦片共用队列；
 - 客户端 500 MB UI 交互仍未做真实计时。
+
+## 第三轮：分块/可续传上传（2026-12-15）
+
+新增：
+
+- `POST /api/v1/uploads` 初始化上传（name、total_bytes、replace）；
+- `PUT /api/v1/uploads/{id}/chunk?offset=N` 追加 4 MB 分块（硬上限 16 MB）；
+  offset 不匹配返回 409 并携带服务端已收字节；
+- `GET /api/v1/uploads/{id}` 查询已收字节，用于断线后续传；
+- `POST /api/v1/uploads/{id}/complete` 合并、校验并走托管副本 index；
+- `DELETE /api/v1/uploads/{id}` 中止；
+- Obsidian 插件 >8 MB 的 PDF 自动走分块上传，单块失败重试并查询 offset 续传。
+
+503 MB / 520 页实测：
+
+| 操作 | 结果 |
+| --- | --- |
+| 初始化 | 200，chunk_size=4 MB |
+| 126 个分块上传 | 5.26 s（本机回环） |
+| complete（含解析校验） | 5.65 s |
+| 单请求流式 `/import` 对照 | 1.96 s（局域网单请求更快，但不可续传） |
+
+说明：分块上传在高速本机回环下比单请求慢，但请求体只有 4 MB、可查询 offset 续传；
+适合跨网络/移动端的大文件。服务端上传状态是内存态，重启后需重新上传（临时文件 1 小时后清理）。

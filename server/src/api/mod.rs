@@ -6,6 +6,7 @@ pub mod open_page;
 pub mod releases;
 pub mod sessions;
 pub mod tiles;
+pub mod uploads;
 
 use crate::error::ApiError;
 use crate::state::{token_eq, AppState};
@@ -13,7 +14,7 @@ use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::{header, HeaderValue};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::Router;
 use std::sync::Arc;
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
@@ -35,6 +36,19 @@ pub fn router(state: Arc<AppState>) -> Router {
             )),
         )
         .route("/api/v1/docs/{doc_id}/download", get(docs::download))
+        .route("/api/v1/uploads", post(uploads::init))
+        .route(
+            "/api/v1/uploads/{upload_id}",
+            get(uploads::status).delete(uploads::abort),
+        )
+        .route(
+            "/api/v1/uploads/{upload_id}/chunk",
+            put(uploads::append).layer(DefaultBodyLimit::max(uploads::MAX_CHUNK_BYTES)),
+        )
+        .route(
+            "/api/v1/uploads/{upload_id}/complete",
+            post(uploads::complete),
+        )
         .route("/api/v1/docs/{doc_id}", get(docs::get))
         .route("/api/v1/docs/{doc_id}/manifest", get(docs::manifest))
         .route("/api/v1/docs/{doc_id}/strokes", get(docs::strokes))

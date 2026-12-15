@@ -10,6 +10,8 @@
 
 ### Added
 
+- 分块/可续传上传 API `/api/v1/uploads`（init/status/chunk/complete/abort）；
+  Obsidian 插件 >8 MB 自动分块上传，失败重试并按 offset 续传。
 - 服务端流式 PDF 上传（不把整个 body 放进内存）、持久化全页缩略图缓存、
   `/crop` 支持 0.1–6.0 缩放（页面总览缩略图从约 408 KB 降到 67 KB）。
 - 500 MB / 520 页 PDF 压测记录见 `docs/performance.md`。

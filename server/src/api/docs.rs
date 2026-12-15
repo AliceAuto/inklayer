@@ -209,11 +209,11 @@ pub async fn import(
         }
     }
 
-    let managed = state.config.data_dir.join("managed");
-    tokio::fs::create_dir_all(&managed)
+    let uploads = state.config.data_dir.join("uploads");
+    tokio::fs::create_dir_all(&uploads)
         .await
         .map_err(|error| ApiError::Internal(error.into()))?;
-    let temp = managed.join(format!("upload-{}.pdf", uuid::Uuid::new_v4()));
+    let temp = uploads.join(format!("upload-{}.pdf", uuid::Uuid::new_v4()));
     let mut file = tokio::fs::File::create(&temp)
         .await
         .map_err(|error| ApiError::Internal(error.into()))?;
@@ -265,6 +265,26 @@ pub async fn import(
         ));
     }
 
+    finalize_import(
+        &state,
+        temp,
+        query.name.as_deref(),
+        query.replace.unwrap_or(0) != 0,
+    )
+    .await
+}
+
+/// Finalize an uploaded temp file into managed storage and return doc detail.
+pub(crate) async fn finalize_import(
+    state: &Arc<AppState>,
+    temp: PathBuf,
+    name: Option<&str>,
+    replace: bool,
+) -> Result<Json<Value>, ApiError> {
+    let size = tokio::fs::metadata(&temp)
+        .await
+        .map(|meta| meta.len())
+        .unwrap_or(0);
     let inspected = match doc_index::inspect_file(&temp, state.config.max_file_bytes) {
         Ok(value) => value,
         Err(error) => {
@@ -272,9 +292,12 @@ pub async fn import(
             return Err(ApiError::BadRequest(error.to_string()));
         }
     };
+    let managed = state.config.data_dir.join("managed");
+    tokio::fs::create_dir_all(&managed)
+        .await
+        .map_err(|error| ApiError::Internal(error.into()))?;
     let target = managed.join(format!("{}.pdf", inspected.doc_id));
     let existing = doc_index::get_doc(&state.pool, &inspected.doc_id).await?;
-    let replace = query.replace.unwrap_or(0) != 0;
     if let Some(row) = existing {
         if !replace {
             let _ = tokio::fs::remove_file(&temp).await;
@@ -301,7 +324,7 @@ pub async fn import(
     tracing::info!(
         doc_id = %row.doc_id,
         bytes = size,
-        name = query.name.as_deref().unwrap_or(""),
+        name = name.unwrap_or(""),
         "imported managed PDF"
     );
     Ok(Json(doc_detail(&row)))

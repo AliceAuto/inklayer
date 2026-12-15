@@ -303,7 +303,7 @@ class VesselPdfSyncPlugin extends Plugin {
     await this.uploadBytes(file, bytes, hash, { silent: true });
   }
 
-  async uploadBytes(file, bytes, hash, options = {}) {
+  async uploadSingle(file, bytes) {
     const base = trimUrl(this.settings.serverUrl);
     const response = await withTimeout(
       requestUrl({
@@ -323,7 +323,106 @@ class VesselPdfSyncPlugin extends Plugin {
       const detail = response.json && response.json.error && response.json.error.message;
       throw new Error(detail || `HTTP ${response.status}`);
     }
-    const doc = response.json || {};
+    return response.json || {};
+  }
+
+  async uploadChunked(file, bytes) {
+    const base = trimUrl(this.settings.serverUrl);
+    const headers = { Authorization: `Bearer ${this.settings.token}` };
+    const init = await withTimeout(
+      requestUrl({
+        url: `${base}/api/v1/uploads`,
+        method: "POST",
+        headers: { ...headers, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: file.name,
+          total_bytes: bytes.byteLength,
+        }),
+        throw: false,
+      }),
+      30000,
+      "初始化分块上传",
+    );
+    if (init.status !== 200) {
+      const detail = init.json && init.json.error && init.json.error.error && init.json.error.error.message;
+      const message = init.json && init.json.error && init.json.error.message;
+      throw new Error(detail || message || `HTTP ${init.status}`);
+    }
+    const uploadId = init.json.upload_id;
+    const chunkSize = Math.max(65536, Number(init.json.chunk_size) || 4 * 1024 * 1024);
+    const total = bytes.byteLength;
+    let received = Number(init.json.received) || 0;
+    const status = async () => {
+      const result = await requestUrl({
+        url: `${base}/api/v1/uploads/${encodeURIComponent(uploadId)}`,
+        method: "GET",
+        headers,
+        throw: false,
+      });
+      if (result.status === 200) {
+        received = Number(result.json.received) || received;
+      }
+    };
+    while (received < total) {
+      const end = Math.min(total, received + chunkSize);
+      const slice = bytes.slice(received, end);
+      let advanced = false;
+      let lastError = null;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          const response = await withTimeout(
+            requestUrl({
+              url: `${base}/api/v1/uploads/${encodeURIComponent(uploadId)}/chunk?offset=${received}`,
+              method: "PUT",
+              headers: { ...headers, "Content-Type": "application/octet-stream" },
+              body: slice,
+              throw: false,
+            }),
+            120000,
+            "上传分块",
+          );
+          if (response.status === 200) {
+            received = Number(response.json.received) || end;
+            advanced = true;
+            break;
+          }
+          if (response.status === 409) {
+            await status();
+            advanced = true;
+            break;
+          }
+          lastError = new Error(`HTTP ${response.status}`);
+        } catch (error) {
+          lastError = error;
+          await status();
+        }
+      }
+      if (!advanced) {
+        throw lastError || new Error("分块上传失败");
+      }
+    }
+    const complete = await withTimeout(
+      requestUrl({
+        url: `${base}/api/v1/uploads/${encodeURIComponent(uploadId)}/complete`,
+        method: "POST",
+        headers,
+        throw: false,
+      }),
+      300000,
+      "完成上传",
+    );
+    if (complete.status !== 200) {
+      const detail = complete.json && complete.json.error && complete.json.error.message;
+      throw new Error(detail || `HTTP ${complete.status}`);
+    }
+    return complete.json || {};
+  }
+
+  async uploadBytes(file, bytes, hash, options = {}) {
+    const doc =
+      bytes.byteLength > 8 * 1024 * 1024
+        ? await this.uploadChunked(file, bytes)
+        : await this.uploadSingle(file, bytes);
     if (!doc.doc_id) throw new Error("服务端未返回 doc_id");
     this.settings.bindings[file.path] = {
       docId: doc.doc_id,
