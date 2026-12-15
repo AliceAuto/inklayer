@@ -1,9 +1,9 @@
 {
   "id": "inklayer-pdf-sync",
   "name": "Vessel PDF Sync",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "minAppVersion": "1.5.0",
-  "description": "Refresh the open Obsidian PDF after Vessel PDF bakes annotations into it, and send it to an online Vessel PDF device (mobile / PC) for editing.",
+  "description": "Refresh the open Obsidian PDF after Vessel PDF bakes annotations into it, keep an offline .vessel.json ink bundle, and send it to an online Vessel PDF device for editing.",
   "author": "Vessel PDF",
   "isDesktopOnly": true
 }

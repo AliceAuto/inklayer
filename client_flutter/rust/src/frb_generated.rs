@@ -854,6 +854,7 @@ impl SseDecode for crate::api::store::TextView {
         let mut var_text = <String>::sse_decode(deserializer);
         let mut var_created = <i64>::sse_decode(deserializer);
         let mut var_author = <String>::sse_decode(deserializer);
+        let mut var_rotation = <f32>::sse_decode(deserializer);
         return crate::api::store::TextView {
             id: var_id,
             page: var_page,
@@ -865,6 +866,7 @@ impl SseDecode for crate::api::store::TextView {
             text: var_text,
             created: var_created,
             author: var_author,
+            rotation: var_rotation,
         };
     }
 }
@@ -1031,6 +1033,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::store::TextView {
             self.text.into_into_dart().into_dart(),
             self.created.into_into_dart().into_dart(),
             self.author.into_into_dart().into_dart(),
+            self.rotation.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -1198,6 +1201,7 @@ impl SseEncode for crate::api::store::TextView {
         <String>::sse_encode(self.text, serializer);
         <i64>::sse_encode(self.created, serializer);
         <String>::sse_encode(self.author, serializer);
+        <f32>::sse_encode(self.rotation, serializer);
     }
 }
 

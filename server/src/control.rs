@@ -13,11 +13,12 @@
 //! A page is a 1-based PDF page index, exactly matching the page selector in
 //! the UI and `/manifest`.
 
+use crate::auth::AuthUser;
 use crate::doc_index;
 use crate::error::ApiError;
 use crate::state::AppState;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Query, State};
+use axum::extract::{Extension, Query, State};
 use axum::response::Response;
 use axum::Json;
 use bytes::Bytes;
@@ -38,8 +39,13 @@ const MAX_PENDING: usize = 128;
 const REQUEST_TTL: Duration = Duration::from_secs(3600);
 const MAX_REQUESTS: usize = 512;
 
+fn connection_key(user_id: &str, client: &str) -> String {
+    format!("{user_id}|{client}")
+}
+
 #[derive(Clone)]
 struct RequestRecord {
+    user_id: String,
     request_id: String,
     doc_id: String,
     page: u32,
@@ -74,6 +80,8 @@ struct Inner {
 }
 
 struct Connection {
+    user_id: String,
+    client: String,
     generation: u64,
     kind: String,
     tx: mpsc::UnboundedSender<Value>,
@@ -81,6 +89,7 @@ struct Connection {
 
 #[derive(Clone)]
 struct PendingOpen {
+    user_id: String,
     request_id: String,
     doc_id: String,
     page: u32,
@@ -124,14 +133,18 @@ impl ControlHub {
     /// newer connection with the same client name.
     fn register(
         &self,
+        user_id: &str,
         client: &str,
         kind: &str,
         tx: mpsc::UnboundedSender<Value>,
     ) -> (u64, Vec<Value>) {
         let generation = self.inner.next_generation.fetch_add(1, Ordering::Relaxed);
+        let key = connection_key(user_id, client);
         self.inner.connections.insert(
-            client.to_string(),
+            key,
             Connection {
+                user_id: user_id.to_string(),
+                client: client.to_string(),
                 generation,
                 kind: kind.to_string(),
                 tx: tx.clone(),
@@ -146,7 +159,8 @@ impl ControlHub {
             if now.duration_since(item.created) > PENDING_TTL {
                 continue;
             }
-            if target_matches(&item.target, client, kind)
+            if item.user_id == user_id
+                && target_matches(&item.target, client, kind)
                 && item.delivered.insert(client.to_string())
             {
                 deliver.push(item.command());
@@ -158,15 +172,16 @@ impl ControlHub {
         (generation, deliver)
     }
 
-    fn unregister(&self, client: &str, generation: u64) {
+    fn unregister(&self, user_id: &str, client: &str, generation: u64) {
+        let key = connection_key(user_id, client);
         let should_remove = self
             .inner
             .connections
-            .get(client)
+            .get(&key)
             .map(|entry| entry.generation == generation)
             .unwrap_or(false);
         if should_remove {
-            self.inner.connections.remove(client);
+            self.inner.connections.remove(&key);
         }
     }
 
@@ -175,6 +190,7 @@ impl ControlHub {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn publish(
         &self,
+        user_id: &str,
         request_id: &str,
         doc_id: &str,
         page: u32,
@@ -195,13 +211,15 @@ impl ControlHub {
         });
         let mut delivered = 0usize;
         for entry in self.inner.connections.iter() {
-            if target_matches(target, entry.key(), &entry.kind)
+            if entry.user_id == user_id
+                && target_matches(target, &entry.client, &entry.kind)
                 && entry.tx.send(command.clone()).is_ok()
             {
                 delivered += 1;
             }
         }
         self.note_request(
+            user_id,
             request_id,
             doc_id,
             page,
@@ -221,6 +239,7 @@ impl ControlHub {
             pending.pop_front();
         }
         pending.push_back(PendingOpen {
+            user_id: user_id.to_string(),
             request_id: request_id.to_string(),
             doc_id: doc_id.to_string(),
             page,
@@ -237,6 +256,7 @@ impl ControlHub {
     #[allow(clippy::too_many_arguments)]
     fn note_request(
         &self,
+        user_id: &str,
         request_id: &str,
         doc_id: &str,
         page: u32,
@@ -249,6 +269,7 @@ impl ControlHub {
         self.inner.requests.insert(
             request_id.to_string(),
             RequestRecord {
+                user_id: user_id.to_string(),
                 request_id: request_id.to_string(),
                 doc_id: doc_id.to_string(),
                 page,
@@ -287,9 +308,12 @@ impl ControlHub {
         }
     }
 
-    pub fn request_status(&self, request_id: &str) -> Option<Value> {
+    pub fn request_status(&self, request_id: &str, user_id: &str, admin: bool) -> Option<Value> {
         self.prune_requests();
         let record = self.inner.requests.get(request_id)?.clone();
+        if !admin && record.user_id != user_id {
+            return None;
+        }
         Some(json!({
             "request_id": record.request_id,
             "doc_id": record.doc_id,
@@ -302,9 +326,18 @@ impl ControlHub {
         }))
     }
 
-    pub fn update_request_status(&self, request_id: &str, status: &str) -> Option<Value> {
+    pub fn update_request_status(
+        &self,
+        request_id: &str,
+        status: &str,
+        user_id: &str,
+        admin: bool,
+    ) -> Option<Value> {
         self.prune_requests();
         let mut record = self.inner.requests.get_mut(request_id)?;
+        if !admin && record.user_id != user_id {
+            return None;
+        }
         if request_rank(status) == 0 && status != "queued" {
             return None;
         }
@@ -317,11 +350,12 @@ impl ControlHub {
         }))
     }
 
-    fn clients(&self) -> Vec<(String, String)> {
+    fn clients(&self, user_id: &str, admin: bool) -> Vec<(String, String)> {
         self.inner
             .connections
             .iter()
-            .map(|entry| (entry.key().clone(), entry.kind.clone()))
+            .filter(|entry| admin || entry.user_id == user_id)
+            .map(|entry| (entry.client.clone(), entry.kind.clone()))
             .collect()
     }
 }
@@ -359,12 +393,16 @@ fn default_page() -> u32 {
 
 pub async fn open(
     State(state): State<Arc<AppState>>,
+    Extension(auth): Extension<AuthUser>,
     Json(request): Json<OpenRequest>,
 ) -> Result<Json<Value>, ApiError> {
     let doc_id = normalize_doc_id(&request.doc_id)?;
     let row = doc_index::get_doc(&state.pool, &doc_id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("doc {doc_id} not indexed")))?;
+    if row.owner_id != auth.user_id {
+        return Err(ApiError::NotFound(format!("doc {doc_id} not indexed")));
+    }
     if row.status != "live" {
         return Err(ApiError::Conflict(format!(
             "document {doc_id} is {}",
@@ -397,6 +435,7 @@ pub async fn open(
     });
     let request_id = Uuid::now_v7().to_string();
     let (delivered, queued) = state.control.publish(
+        &auth.user_id,
         &request_id,
         &doc_id,
         page,
@@ -435,17 +474,19 @@ pub struct RequestStatusUpdate {
 
 pub async fn request_status(
     State(state): State<Arc<AppState>>,
+    Extension(auth): Extension<AuthUser>,
     axum::extract::Path(request_id): axum::extract::Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     state
         .control
-        .request_status(&request_id)
+        .request_status(&request_id, &auth.user_id, auth.is_admin())
         .map(Json)
         .ok_or_else(|| ApiError::NotFound("control request not found or expired".to_string()))
 }
 
 pub async fn update_request_status(
     State(state): State<Arc<AppState>>,
+    Extension(auth): Extension<AuthUser>,
     axum::extract::Path(request_id): axum::extract::Path<String>,
     Json(update): Json<RequestStatusUpdate>,
 ) -> Result<Json<Value>, ApiError> {
@@ -466,15 +507,18 @@ pub async fn update_request_status(
     tracing::debug!(%request_id, %status, client = ?client, "control request status");
     state
         .control
-        .update_request_status(&request_id, &status)
+        .update_request_status(&request_id, &status, &auth.user_id, auth.is_admin())
         .map(Json)
         .ok_or_else(|| ApiError::NotFound("control request not found or expired".to_string()))
 }
 
-pub async fn clients(State(state): State<Arc<AppState>>) -> Json<Value> {
+pub async fn clients(
+    State(state): State<Arc<AppState>>,
+    Extension(auth): Extension<AuthUser>,
+) -> Json<Value> {
     let clients: Vec<Value> = state
         .control
-        .clients()
+        .clients(&auth.user_id, auth.is_admin())
         .into_iter()
         .map(|(client, kind)| json!({"client": client, "kind": kind}))
         .collect();
@@ -483,17 +527,25 @@ pub async fn clients(State(state): State<Arc<AppState>>) -> Json<Value> {
 
 pub async fn ws(
     State(state): State<Arc<AppState>>,
+    Extension(auth): Extension<AuthUser>,
     Query(query): Query<ControlQuery>,
     ws: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
     let client = normalize_client(query.client.as_deref().unwrap_or("unknown"))?;
     let kind = normalize_kind(query.kind.as_deref().unwrap_or("pc"))?;
-    Ok(ws.on_upgrade(move |socket| session(state, client, kind, socket)))
+    let user_id = auth.user_id;
+    Ok(ws.on_upgrade(move |socket| session(state, user_id, client, kind, socket)))
 }
 
-async fn session(state: Arc<AppState>, client: String, kind: String, socket: WebSocket) {
+async fn session(
+    state: Arc<AppState>,
+    user_id: String,
+    client: String,
+    kind: String,
+    socket: WebSocket,
+) {
     let (tx, mut rx) = mpsc::unbounded_channel::<Value>();
-    let (generation, pending) = state.control.register(&client, &kind, tx);
+    let (generation, pending) = state.control.register(&user_id, &client, &kind, tx);
     let (mut sender, mut receiver) = socket.split();
     tracing::info!(%client, %kind, pending = pending.len(), "control ws connected");
 
@@ -504,12 +556,12 @@ async fn session(state: Arc<AppState>, client: String, kind: String, socket: Web
     .await
     .is_err()
     {
-        state.control.unregister(&client, generation);
+        state.control.unregister(&user_id, &client, generation);
         return;
     }
     for command in pending {
         if send_json(&mut sender, command).await.is_err() {
-            state.control.unregister(&client, generation);
+            state.control.unregister(&user_id, &client, generation);
             return;
         }
     }
@@ -563,7 +615,7 @@ async fn session(state: Arc<AppState>, client: String, kind: String, socket: Web
             }
         }
     }
-    state.control.unregister(&client, generation);
+    state.control.unregister(&user_id, &client, generation);
     tracing::info!(%client, "control ws disconnected");
 }
 
@@ -578,13 +630,8 @@ async fn send_json(
 }
 
 fn normalize_doc_id(raw: &str) -> Result<String, ApiError> {
-    let value = raw.trim().to_ascii_lowercase();
-    if value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(ApiError::BadRequest(
-            "doc_id must be a 64-character SHA-256 hex string".to_string(),
-        ));
-    }
-    Ok(value)
+    crate::doc_index::normalize_doc_id(raw)
+        .ok_or_else(|| ApiError::BadRequest("doc_id must be 64 hexadecimal characters".to_string()))
 }
 
 fn normalize_client(raw: &str) -> Result<String, ApiError> {
@@ -675,6 +722,7 @@ mod tests {
     fn control_request_status_advances_monotonically() {
         let hub = ControlHub::new();
         let (delivered, queued) = hub.publish(
+            "local",
             "req-1",
             &"a".repeat(64),
             2,
@@ -685,14 +733,25 @@ mod tests {
         );
         assert_eq!(delivered, 0);
         assert!(queued);
-        let queued_status = hub.request_status("req-1").unwrap();
+        let queued_status = hub.request_status("req-1", "local", true).unwrap();
         assert_eq!(queued_status["state"], "queued");
-        assert!(hub.update_request_status("req-1", "opened").is_some());
-        assert!(hub.update_request_status("req-1", "editing").is_some());
-        assert!(hub.update_request_status("req-1", "ended").is_some());
+        assert!(hub
+            .update_request_status("req-1", "opened", "local", true)
+            .is_some());
+        assert!(hub
+            .update_request_status("req-1", "editing", "local", true)
+            .is_some());
+        assert!(hub
+            .update_request_status("req-1", "ended", "local", true)
+            .is_some());
         // An older state must not move the request backwards.
-        assert!(hub.update_request_status("req-1", "opened").is_some());
-        assert_eq!(hub.request_status("req-1").unwrap()["state"], "ended");
+        assert!(hub
+            .update_request_status("req-1", "opened", "local", true)
+            .is_some());
+        assert_eq!(
+            hub.request_status("req-1", "local", true).unwrap()["state"],
+            "ended"
+        );
     }
 
     #[test]

@@ -17,6 +17,7 @@ class ActiveInk {
     required this.color,
     required this.width,
     required this.startedAt,
+    this.smartShape = false,
   }) : outline = LiveOutline(width);
 
   final String id;
@@ -24,12 +25,22 @@ class ActiveInk {
   final int color;
   final double width;
   final int startedAt;
+
+  /// True when this stroke was started with the shape pen. Captured at
+  /// pointer-down so switching tools mid-stroke cannot change the result.
+  final bool smartShape;
   final List<InkPoint> points = <InkPoint>[];
   final LiveOutline outline;
   ui.Path? _cachedPath;
   int _cachedPointCount = -1;
-  static const int _wetBucketCount = 3;
-  final List<ui.Path> _wetPaths = <ui.Path>[ui.Path(), ui.Path(), ui.Path()];
+  // Pressure buckets for the wet stroke. Three buckets made width visibly
+  // stepped; sixteen keeps the live stroke within ~5% of the final outline
+  // while still costing one draw call per non-empty bucket.
+  static const int _wetBucketCount = 16;
+  final List<ui.Path> _wetPaths = <ui.Path>[
+    for (var index = 0; index < _wetBucketCount; index += 1) ui.Path(),
+  ];
+  final List<bool> _wetUsed = List<bool>.filled(_wetBucketCount, false);
 
   /// Number of pressure buckets used by the low-latency wet-ink renderer.
   int get wetBucketCount => _wetBucketCount;
@@ -39,13 +50,16 @@ class ActiveInk {
   /// when the stroke is committed.
   ui.Path wetPath(int index) => _wetPaths[index];
 
+  /// Whether a pressure bucket received at least one segment.
+  bool isWetBucketUsed(int index) => _wetUsed[index];
+
   double wetWidth(int index) {
     final pressure = (index + 0.5) / _wetBucketCount;
-    return width * (0.4 + 0.6 * pressure);
+    return width * (0.2 + 0.8 * pressure);
   }
 
   double wetDotRadius(double pressure) {
-    return width * 0.5 * (0.4 + 0.6 * pressure.clamp(0.0, 1.0));
+    return width * 0.5 * (0.2 + 0.8 * pressure.clamp(0.0, 1.0));
   }
 
   void _appendWetSegment(InkPoint previous, InkPoint point) {
@@ -54,6 +68,7 @@ class ActiveInk {
       0,
       _wetBucketCount - 1,
     );
+    _wetUsed[bucket] = true;
     final path = _wetPaths[bucket];
     path.moveTo(previous.x, previous.y);
     path.lineTo(point.x, point.y);
@@ -72,6 +87,9 @@ class ActiveInk {
     outline.reset(width);
     for (final path in _wetPaths) {
       path.reset();
+    }
+    for (var index = 0; index < _wetBucketCount; index += 1) {
+      _wetUsed[index] = false;
     }
     InkPoint? previous;
     for (final point in points) {
@@ -145,6 +163,7 @@ class InkPageModel extends ChangeNotifier {
   List<Stroke> _strokes = const <Stroke>[];
   List<TextAnnotation> _texts = const <TextAnnotation>[];
   Set<String> _hiddenIds = const <String>{};
+  Set<String> _hiddenTextIds = const <String>{};
   final Map<String, ui.Path> _pathCache = <String, ui.Path>{};
   ActiveInk? _active;
   PredictedInk? _prediction;
@@ -178,6 +197,36 @@ class InkPageModel extends ChangeNotifier {
     }
     _hiddenIds = Set<String>.unmodifiable(ids);
     _invalidateChunks();
+    notifyListeners();
+  }
+
+  /// Texts temporarily omitted from the committed layer while a lasso
+  /// selection is dragged; the overlay draws them at the live offset.
+  Set<String> get hiddenTextIds => _hiddenTextIds;
+
+  void setHiddenTextIds(Set<String> ids) {
+    if (_hiddenTextIds.length == ids.length && _hiddenTextIds.containsAll(ids)) {
+      return;
+    }
+    _hiddenTextIds = Set<String>.unmodifiable(ids);
+    committedRevision.value += 1;
+    notifyListeners();
+  }
+
+  /// Replace one text in place (move/scale/rotate keeps its CRDT id).
+  void replaceText(TextAnnotation text) {
+    final index = _texts.indexWhere((entry) => entry.id == text.id);
+    if (index < 0) {
+      _texts = List<TextAnnotation>.unmodifiable(<TextAnnotation>[
+        ..._texts,
+        text,
+      ]);
+    } else {
+      final next = List<TextAnnotation>.of(_texts);
+      next[index] = text;
+      _texts = List<TextAnnotation>.unmodifiable(next);
+    }
+    committedRevision.value += 1;
     notifyListeners();
   }
 
@@ -242,6 +291,7 @@ class InkPageModel extends ChangeNotifier {
     _strokes = List<Stroke>.unmodifiable(strokes);
     _texts = List<TextAnnotation>.unmodifiable(texts);
     _hiddenIds = const <String>{};
+    _hiddenTextIds = const <String>{};
     _pathCache.clear();
     _invalidateChunks();
     notifyListeners();
@@ -279,6 +329,11 @@ class InkPageModel extends ChangeNotifier {
     if (_hiddenIds.any(ids.contains)) {
       _hiddenIds = Set<String>.unmodifiable(
         _hiddenIds.where((id) => !ids.contains(id)),
+      );
+    }
+    if (_hiddenTextIds.any(ids.contains)) {
+      _hiddenTextIds = Set<String>.unmodifiable(
+        _hiddenTextIds.where((id) => !ids.contains(id)),
       );
     }
     for (final id in ids) {

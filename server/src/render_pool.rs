@@ -18,6 +18,10 @@ use std::time::{Duration, Instant};
 
 pub const TILE_PX: u32 = 512;
 pub const MAX_RENDER_DIMENSION: u32 = 4096;
+/// Hard cap on one rendered page image. A 503 MB PDF can otherwise ask for a
+/// 16 MP RGBA buffer that, combined with pdfium's bitmap, pushes a debug server
+/// into an allocation failure. 8 MP is still enough for readable crops.
+pub const MAX_RENDER_PIXELS: f32 = 8_000_000.0;
 const JOB_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, thiserror::Error)]
@@ -638,11 +642,15 @@ fn capped_render_size(width_pt: f32, height_pt: f32, scale: f32) -> (u32, u32, f
     let desired_w = (width_pt.max(1.0) * scale).max(1.0);
     let desired_h = (height_pt.max(1.0) * scale).max(1.0);
     let longest = desired_w.max(desired_h);
-    let factor = if longest > MAX_RENDER_DIMENSION as f32 {
+    let mut factor = if longest > MAX_RENDER_DIMENSION as f32 {
         MAX_RENDER_DIMENSION as f32 / longest
     } else {
         1.0
     };
+    let pixels = desired_w * desired_h * factor * factor;
+    if pixels > MAX_RENDER_PIXELS {
+        factor *= (MAX_RENDER_PIXELS / pixels).sqrt();
+    }
     (
         (desired_w * factor).ceil().max(1.0) as u32,
         (desired_h * factor).ceil().max(1.0) as u32,
@@ -704,6 +712,7 @@ mod tests {
         let (width, height, factor) = capped_render_size(612.0, 792.0, 16.0);
         assert!(width <= MAX_RENDER_DIMENSION);
         assert!(height <= MAX_RENDER_DIMENSION);
+        assert!((width as u64 * height as u64) <= 8_100_000);
         assert!(factor < 1.0);
     }
 

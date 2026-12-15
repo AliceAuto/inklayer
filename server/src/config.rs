@@ -19,6 +19,11 @@ pub struct Config {
     pub pdfium_path: Option<PathBuf>,
     pub releases_dir: Option<PathBuf>,
     pub allow_signed_pdf: bool,
+    /// Server-side principal that owns vaults and documents. Self-hosted
+    /// deployments use one user; the identity keeps the vault chain stable when
+    /// several plugins share the server.
+    pub owner_id: String,
+    pub owner_name: String,
     /// When true, `by-path` refuses files outside `watch_roots`. Off by
     /// default: roots only drive auto-discovery; any readable PDF can be
     /// opened on demand.
@@ -57,28 +62,13 @@ impl Config {
         });
         anyhow::ensure!(!token.is_empty(), "INKLAYER_TOKEN must not be empty");
 
-        let mut allowed_origins: Vec<String> = std::env::var("INKLAYER_ALLOWED_ORIGINS")
+        let allowed_origins: Vec<String> = std::env::var("INKLAYER_ALLOWED_ORIGINS")
             .unwrap_or_default()
             .split(',')
             .map(str::trim)
             .filter(|origin| !origin.is_empty())
             .map(str::to_string)
             .collect();
-        // The packaged Tauri webview is a different origin from the local API.
-        // Allow the shell origins by default so the desktop/mobile app works
-        // without extra configuration; web deployments still need their own
-        // origin listed explicitly.
-        for origin in [
-            "http://tauri.localhost",
-            "https://tauri.localhost",
-            "tauri://localhost",
-            "http://localhost:5173",
-            "http://127.0.0.1:5173",
-        ] {
-            if !allowed_origins.iter().any(|existing| existing == origin) {
-                allowed_origins.push(origin.to_string());
-            }
-        }
 
         let max_file_bytes = parse_u64("INKLAYER_MAX_FILE_BYTES", 2 * 1024 * 1024 * 1024);
         let max_active_docs = parse_u64("INKLAYER_MAX_ACTIVE_DOCS", 256) as usize;
@@ -95,6 +85,16 @@ impl Config {
             .filter(|value| !value.is_empty())
             .map(PathBuf::from);
         let allow_signed_pdf = parse_bool("INKLAYER_ALLOW_SIGNED_PDF", false);
+        let owner_id = std::env::var("INKLAYER_OWNER_ID")
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| "local".to_string());
+        let owner_name = std::env::var("INKLAYER_OWNER_NAME")
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| "Local user".to_string());
         let restrict_to_watch_roots = parse_bool("INKLAYER_RESTRICT_TO_WATCH_ROOTS", false);
         let log_paths = parse_bool("INKLAYER_LOG_PATHS", false);
 
@@ -111,6 +111,8 @@ impl Config {
             pdfium_path,
             releases_dir,
             allow_signed_pdf,
+            owner_id,
+            owner_name,
             restrict_to_watch_roots,
             log_paths,
             server_version: env!("CARGO_PKG_VERSION"),
@@ -166,6 +168,8 @@ mod tests {
             pdfium_path: None,
             releases_dir: None,
             allow_signed_pdf: false,
+            owner_id: "local".to_string(),
+            owner_name: "Local user".to_string(),
             restrict_to_watch_roots: false,
             log_paths: false,
             server_version: "test",

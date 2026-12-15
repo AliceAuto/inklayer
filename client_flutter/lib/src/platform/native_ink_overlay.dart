@@ -1,4 +1,4 @@
-/// Bridge to the Android native wet-ink overlay.
+/// Bridge to the Android/Windows native wet-ink overlay.
 ///
 /// The overlay consumes stylus events inside the PDF canvas, draws the wet
 /// stroke with the platform Canvas, and sends the finalized stroke back in
@@ -25,6 +25,10 @@ class NativeInkOverlay {
     'app.inklayer.flutter/ink_overlay',
   );
 
+  // Windows currently uses the Flutter active-ink painter: a layered child
+  // window over the ANGLE swapchain is not reliably composited above Flutter,
+  // which made the wet stroke appear only after the commit. Keep the native
+  // fast path on Android until the Windows overlay uses DirectComposition.
   static bool get _supported =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 

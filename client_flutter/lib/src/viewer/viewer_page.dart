@@ -11,8 +11,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api/api_client.dart';
 import '../core/geometry/coord_transformer.dart';
+import '../core/geometry/shape_assets.dart';
 import '../core/model/ink.dart';
-import '../core/model/pressure_curve.dart';
 import '../models/doc.dart';
 import '../platform/config_store.dart';
 import '../platform/device_identity.dart';
@@ -23,6 +23,7 @@ import '../platform/prediction_settings.dart';
 import '../platform/updates.dart';
 import '../sync/sync_controller.dart';
 import 'canvas_view.dart';
+import 'pressure_controls.dart';
 import 'viewer_controller.dart';
 
 class ViewerPage extends StatefulWidget {
@@ -88,6 +89,7 @@ class _ViewerPageState extends State<ViewerPage>
   NativeInkOverlay? _nativeInkOverlay;
   String? _lastNativeOverlayKey;
   bool _nativeOverlaySyncScheduled = false;
+  bool _fingerDraw = false;
   late final Ticker _frameTicker;
 
   @override
@@ -116,6 +118,7 @@ class _ViewerPageState extends State<ViewerPage>
     try {
       final manifest = await widget.api.manifest(widget.docId);
       _author = await ensureDeviceName();
+      final fingerDraw = await PredictionSettings.loadFingerDraw();
       final controller = await ViewerController.open(
         api: widget.api,
         manifest: manifest,
@@ -127,13 +130,18 @@ class _ViewerPageState extends State<ViewerPage>
         onUpdateAvailable: widget.onUpdateAvailable,
         onTextRequest: _requestTextPlacement,
         onTextEditRequest: _requestTextEdit,
-        forceTouchPan: widget.forceTouchPan,
+        forceTouchPan: widget.forceTouchPan && !fingerDraw,
         initialPage: widget.initialPage ?? 1,
         controlRequestId: widget.openRequestId,
         readOnly: widget.readOnly,
       );
       controller.setPredictionGain(await PredictionSettings.loadGain());
       controller.setPressureCurve(await PredictionSettings.loadPressureCurve());
+      controller.setPressureGain(await PredictionSettings.loadPressureGain());
+      controller.setFingerDrawEnabled(fingerDraw);
+      controller.setNativeInkEnabled(
+        await PredictionSettings.loadNativeInkEnabled(),
+      );
       controller.setPointerGuard(_isPointerOverChrome);
       unawaited(
         InkTelemetry.instance.configure(
@@ -148,11 +156,13 @@ class _ViewerPageState extends State<ViewerPage>
       _nativeInkOverlay?.dispose();
       _nativeInkOverlay = NativeInkOverlay(
         onCommit: controller.commitNativeStroke,
+        onLive: controller.updateNativeLiveStroke,
       );
       _lastNativeOverlayKey = null;
       setState(() {
         _manifest = manifest;
         _controller = controller;
+        _fingerDraw = fingerDraw;
         _loading = false;
       });
       _syncPredictionTicker();
@@ -258,6 +268,8 @@ class _ViewerPageState extends State<ViewerPage>
     final alpha = ((rgba & 0xff) * inkTool.alpha).round().clamp(0, 255);
     final color = (alpha << 24) | ((rgba >> 8) & 0xffffff);
     final width = controller.brushes.widthFor(resolvedTool);
+    final pressureExponent = controller.brushes.pressureCurve.exponent;
+    final pressureGain = controller.brushes.pressureGain;
     final dpr = MediaQuery.devicePixelRatioOf(context);
     final origin = box.localToGlobal(Offset.zero);
     final m = controller.transformer.canonicalMatrix();
@@ -275,7 +287,9 @@ class _ViewerPageState extends State<ViewerPage>
       box.size.width * dpr,
       box.size.height * dpr,
     ];
-    final key = '1|${matrix.join(',')}|${rect.join(',')}|$color|$width';
+    final key =
+        '1|${matrix.join(',')}|${rect.join(',')}|$color|$width'
+        '|$pressureExponent|$pressureGain';
     if (key == _lastNativeOverlayKey) return;
     _lastNativeOverlayKey = key;
     unawaited(
@@ -285,8 +299,8 @@ class _ViewerPageState extends State<ViewerPage>
         rect: rect,
         color: color,
         width: width,
-        pressureExponent: controller.brushes.pressureCurve.exponent,
-        pressureGain: controller.brushes.pressureGain,
+        pressureExponent: pressureExponent,
+        pressureGain: pressureGain,
       ),
     );
   }
@@ -296,6 +310,31 @@ class _ViewerPageState extends State<ViewerPage>
     if (controller == null || _pageFocus.hasFocus) return;
     final text = '${controller.pageIndex}';
     if (_pageInput.text != text) _pageInput.text = text;
+  }
+
+  void _setFingerDraw(bool value) {
+    if (!widget.forceTouchPan) return;
+    setState(() => _fingerDraw = value);
+    _controller?.setFingerDrawEnabled(value);
+    _controller?.setForceTouchPan(widget.forceTouchPan && !value);
+    unawaited(PredictionSettings.saveFingerDraw(value));
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    messenger
+      ?..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(content: Text(value ? '已开启手指书写；单指不再平移' : '已关闭手指书写；单指用于平移')),
+      );
+  }
+
+  Future<void> _copySelectionLink() async {
+    final link = _controller?.selectionLinkMarkdown();
+    if (link == null) return;
+    await Clipboard.setData(ClipboardData(text: link));
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    messenger
+      ?..hideCurrentSnackBar()
+      ..showSnackBar(const SnackBar(content: Text('已复制选区双链')));
   }
 
   @override
@@ -384,6 +423,9 @@ class _ViewerPageState extends State<ViewerPage>
             onExportPng: _exportPagePng,
             onExportSvg: _exportPageSvg,
             exporting: _exporting,
+            fingerDrawAvailable: widget.forceTouchPan,
+            fingerDraw: _fingerDraw,
+            onToggleFingerDraw: _setFingerDraw,
           ),
           Expanded(
             child: DecoratedBox(
@@ -406,7 +448,11 @@ class _ViewerPageState extends State<ViewerPage>
                       !_loading &&
                       _error == null &&
                       !widget.readOnly)
-                    _ToolDock(controller: controller, dockKey: _toolDockKey),
+                    _ToolDock(
+                      controller: controller,
+                      dockKey: _toolDockKey,
+                      onCopySelectionLink: _copySelectionLink,
+                    ),
                   if (controller != null && controller.predictionDebug)
                     Positioned(
                       left: 12,
@@ -658,6 +704,9 @@ class _DocumentBar extends StatelessWidget {
     this.onExportPng,
     this.onExportSvg,
     this.exporting = false,
+    this.fingerDrawAvailable = false,
+    this.fingerDraw = false,
+    this.onToggleFingerDraw,
   });
 
   final DocManifest? manifest;
@@ -669,6 +718,9 @@ class _DocumentBar extends StatelessWidget {
   final VoidCallback? onExportPng;
   final VoidCallback? onExportSvg;
   final bool exporting;
+  final bool fingerDrawAvailable;
+  final bool fingerDraw;
+  final ValueChanged<bool>? onToggleFingerDraw;
 
   @override
   Widget build(BuildContext context) {
@@ -676,8 +728,10 @@ class _DocumentBar extends StatelessWidget {
     final scheme = theme.colorScheme;
     final name = manifest == null ? '…' : _fileName(manifest!.path);
     final count = controller?.pageCount ?? manifest?.pageCount ?? 0;
+    final touch = MediaQuery.sizeOf(context).shortestSide >= 600;
+    final hit = Size.square(touch ? 40 : 32);
     return Container(
-      height: 44,
+      height: touch ? 52 : 44,
       padding: const EdgeInsets.symmetric(horizontal: 10),
       decoration: BoxDecoration(
         color: scheme.surface,
@@ -689,13 +743,24 @@ class _DocumentBar extends StatelessWidget {
       ),
       child: LayoutBuilder(
         builder: (context, constraints) {
-          final compact = constraints.maxWidth < 980;
+          // Tiered by available width instead of one breakpoint: every control
+          // that no longer fits moves into the overflow menu, so nothing is
+          // dropped and nothing overflows.
+          final width = constraints.maxWidth;
+          final showZoom = width >= 720;
+          final showFit = width >= 1000;
+          final showOverview = width >= 1180;
+          final showPageTotal = width >= 380;
+          final compact = !showZoom;
+          final menuHasView = !showOverview || !showFit || !showZoom;
+          final menuIsOverflow = menuHasView || fingerDrawAvailable;
           return Row(
             children: [
               if (onClose != null)
                 IconButton(
                   tooltip: '关闭文档',
                   visualDensity: VisualDensity.compact,
+                  style: IconButton.styleFrom(minimumSize: hit),
                   onPressed: onClose,
                   icon: const Icon(Icons.arrow_back_rounded, size: 18),
                 ),
@@ -706,29 +771,34 @@ class _DocumentBar extends StatelessWidget {
                 color: scheme.primary,
               ),
               const SizedBox(width: 7),
-              Flexible(
-                child: Text(
-                  name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    fontWeight: FontWeight.w600,
+              Expanded(
+                child: Tooltip(
+                  message: manifest?.path ?? name,
+                  waitDuration: const Duration(milliseconds: 500),
+                  child: Text(
+                    name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
               ),
-              const Spacer(),
+              const SizedBox(width: 8),
               if (controller != null) ...[
                 IconButton(
                   tooltip: '上一页',
                   visualDensity: VisualDensity.compact,
+                  style: IconButton.styleFrom(minimumSize: hit),
                   onPressed: controller!.pageIndex > 1
                       ? () => controller!.goToPage(controller!.pageIndex - 1)
                       : null,
                   icon: const Icon(Icons.chevron_left_rounded, size: 20),
                 ),
                 SizedBox(
-                  width: 38,
-                  height: 28,
+                  width: 40,
+                  height: touch ? 32 : 28,
                   child: TextField(
                     controller: pageInput,
                     focusNode: pageFocus,
@@ -745,51 +815,72 @@ class _DocumentBar extends StatelessWidget {
                 ),
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 5),
-                  child: Text(
-                    '/ $count',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                    ),
-                  ),
+                  child: showPageTotal
+                      ? Text(
+                          '/ $count',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        )
+                      : Tooltip(
+                          message: '共 $count 页',
+                          child: Text(
+                            '/$count',
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
                 ),
                 IconButton(
                   tooltip: '下一页',
                   visualDensity: VisualDensity.compact,
+                  style: IconButton.styleFrom(minimumSize: hit),
                   onPressed: controller!.pageIndex < count
                       ? () => controller!.goToPage(controller!.pageIndex + 1)
                       : null,
                   icon: const Icon(Icons.chevron_right_rounded, size: 20),
                 ),
-                if (!compact) ...[
+                if (showZoom) ...[
                   const SizedBox(width: 8),
                   IconButton(
                     tooltip: '缩小',
                     visualDensity: VisualDensity.compact,
+                    style: IconButton.styleFrom(minimumSize: hit),
                     onPressed: () => controller!.zoomBy(1 / 1.25),
                     icon: const Icon(Icons.remove_rounded, size: 18),
                   ),
-                  Text(
-                    '${(controller!.zoom * 100).round()}%',
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      fontFeatures: const <FontFeature>[
-                        FontFeature.tabularFigures(),
-                      ],
+                  SizedBox(
+                    width: 44,
+                    child: Text(
+                      '${(controller!.zoom * 100).round()}%',
+                      textAlign: TextAlign.center,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        fontFeatures: const <FontFeature>[
+                          FontFeature.tabularFigures(),
+                        ],
+                      ),
                     ),
                   ),
                   IconButton(
                     tooltip: '放大',
                     visualDensity: VisualDensity.compact,
+                    style: IconButton.styleFrom(minimumSize: hit),
                     onPressed: () => controller!.zoomBy(1.25),
                     icon: const Icon(Icons.add_rounded, size: 18),
                   ),
+                ],
+                if (showFit)
                   TextButton.icon(
                     onPressed: controller!.fitPage,
                     icon: const Icon(Icons.fit_screen_rounded, size: 16),
                     label: const Text('适应'),
                   ),
+                if (showOverview)
                   IconButton(
                     tooltip: '页面缩略图',
                     visualDensity: VisualDensity.compact,
+                    style: IconButton.styleFrom(minimumSize: hit),
                     onPressed: manifest == null
                         ? null
                         : () => _showPageOverview(
@@ -799,26 +890,116 @@ class _DocumentBar extends StatelessWidget {
                           ),
                     icon: const Icon(Icons.grid_view_rounded, size: 18),
                   ),
-                ],
+                if (!showFit || !showOverview || !showZoom)
+                  const SizedBox(width: 4),
                 PopupMenuButton<String>(
-                  enabled: !exporting && onExportPng != null,
-                  tooltip: '导出当前页',
+                  enabled: !exporting,
+                  tooltip: menuIsOverflow ? '更多操作' : '导出当前页',
                   onSelected: (value) {
-                    if (value == 'png') {
-                      onExportPng?.call();
-                    } else if (value == 'svg') {
-                      onExportSvg?.call();
+                    switch (value) {
+                      case 'overview':
+                        final current = controller;
+                        final doc = manifest;
+                        if (current != null && doc != null) {
+                          _showPageOverview(context, current, doc);
+                        }
+                      case 'fit':
+                        controller?.fitPage();
+                      case 'zoom-in':
+                        controller?.zoomBy(1.25);
+                      case 'zoom-out':
+                        controller?.zoomBy(1 / 1.25);
+                      case 'actual':
+                        controller?.resetZoom();
+                      case 'finger-draw':
+                        onToggleFingerDraw?.call(!fingerDraw);
+                      case 'png':
+                        onExportPng?.call();
+                      case 'svg':
+                        onExportSvg?.call();
                     }
                   },
-                  itemBuilder: (context) => const <PopupMenuEntry<String>>[
-                    PopupMenuItem<String>(
-                      value: 'png',
-                      child: Text('导出 PNG（含笔迹）'),
-                    ),
-                    PopupMenuItem<String>(
-                      value: 'svg',
-                      child: Text('导出 SVG（矢量笔迹）'),
-                    ),
+                  itemBuilder: (context) => <PopupMenuEntry<String>>[
+                    // Only what the bar had to drop for width.
+                    if (!showOverview)
+                      PopupMenuItem<String>(
+                        value: 'overview',
+                        enabled: manifest != null,
+                        child: const Row(
+                          children: [
+                            Icon(Icons.grid_view_rounded, size: 18),
+                            SizedBox(width: 10),
+                            Text('页面总览'),
+                          ],
+                        ),
+                      ),
+                    if (!showFit)
+                      const PopupMenuItem<String>(
+                        value: 'fit',
+                        child: Row(
+                          children: [
+                            Icon(Icons.fit_screen_rounded, size: 18),
+                            SizedBox(width: 10),
+                            Text('适应页面'),
+                          ],
+                        ),
+                      ),
+                    if (!showZoom) ...[
+                      const PopupMenuItem<String>(
+                        value: 'zoom-in',
+                        child: Row(
+                          children: [
+                            Icon(Icons.zoom_in_rounded, size: 18),
+                            SizedBox(width: 10),
+                            Text('放大'),
+                          ],
+                        ),
+                      ),
+                      const PopupMenuItem<String>(
+                        value: 'zoom-out',
+                        child: Row(
+                          children: [
+                            Icon(Icons.zoom_out_rounded, size: 18),
+                            SizedBox(width: 10),
+                            Text('缩小'),
+                          ],
+                        ),
+                      ),
+                      const PopupMenuItem<String>(
+                        value: 'actual',
+                        child: Row(
+                          children: [
+                            Icon(Icons.center_focus_strong_rounded, size: 18),
+                            SizedBox(width: 10),
+                            Text('实际大小 100%'),
+                          ],
+                        ),
+                      ),
+                    ],
+                    if (menuHasView &&
+                        (fingerDrawAvailable ||
+                            onExportPng != null ||
+                            onExportSvg != null))
+                      const PopupMenuDivider(),
+                    if (fingerDrawAvailable)
+                      CheckedPopupMenuItem<String>(
+                        value: 'finger-draw',
+                        checked: fingerDraw,
+                        child: const Text('手指书写（平板）'),
+                      ),
+                    if (fingerDrawAvailable &&
+                        (onExportPng != null || onExportSvg != null))
+                      const PopupMenuDivider(),
+                    if (onExportPng != null)
+                      const PopupMenuItem<String>(
+                        value: 'png',
+                        child: Text('导出 PNG（含笔迹）'),
+                      ),
+                    if (onExportSvg != null)
+                      const PopupMenuItem<String>(
+                        value: 'svg',
+                        child: Text('导出 SVG（矢量笔迹）'),
+                      ),
                   ],
                   icon: exporting
                       ? const SizedBox(
@@ -826,7 +1007,12 @@ class _DocumentBar extends StatelessWidget {
                           height: 16,
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
-                      : const Icon(Icons.download_rounded, size: 18),
+                      : Icon(
+                          menuIsOverflow
+                              ? Icons.more_vert_rounded
+                              : Icons.download_rounded,
+                          size: 18,
+                        ),
                 ),
                 const SizedBox(width: 8),
                 if (controller!.readOnly)
@@ -880,30 +1066,23 @@ class _PageOverviewDialog extends StatefulWidget {
 }
 
 class _PageOverviewDialogState extends State<_PageOverviewDialog> {
-  late final ScrollController _scrollController;
+  /// Attached to the current page's tile so the grid can scroll to the real
+  /// layout position instead of a guessed row offset.
+  final GlobalKey _currentKey = GlobalKey();
 
   @override
   void initState() {
     super.initState();
-    _scrollController = ScrollController();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_scrollController.hasClients) return;
-      final width = MediaQuery.sizeOf(context).width.clamp(280.0, 760.0);
-      final available = width - 64;
-      final columns = (available / 162.0).ceil().clamp(1, 20);
-      final row = (widget.controller.pageIndex - 1) ~/ columns;
-      final target = (row * 202.0).clamp(
-        0.0,
-        _scrollController.position.maxScrollExtent,
+      if (!mounted) return;
+      final target = _currentKey.currentContext;
+      if (target == null) return;
+      Scrollable.ensureVisible(
+        target,
+        alignment: 0.5,
+        duration: Duration.zero,
       );
-      _scrollController.jumpTo(target);
     });
-  }
-
-  @override
-  void dispose() {
-    _scrollController.dispose();
-    super.dispose();
   }
 
   String _thumbnailUrl(ManifestPage page) {
@@ -925,15 +1104,15 @@ class _PageOverviewDialogState extends State<_PageOverviewDialog> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final width = MediaQuery.sizeOf(context).width;
+    final media = MediaQuery.sizeOf(context);
+    final contentHeight = (media.height * 0.68).clamp(240.0, 560.0);
     return AlertDialog(
-      title: const Text('页面'),
+      title: Text('页面 · ${widget.controller.pageIndex} / ${widget.manifest.pageCount}'),
       contentPadding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
       content: SizedBox(
-        width: width.clamp(280.0, 760.0) - 64,
-        height: 540,
+        width: media.width.clamp(280.0, 760.0) - 64,
+        height: contentHeight,
         child: GridView.builder(
-          controller: _scrollController,
           gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
             maxCrossAxisExtent: 150,
             mainAxisExtent: 190,
@@ -945,6 +1124,7 @@ class _PageOverviewDialogState extends State<_PageOverviewDialog> {
             final page = widget.manifest.pages[index];
             final selected = page.index == widget.controller.pageIndex;
             return InkWell(
+              key: selected ? _currentKey : null,
               borderRadius: BorderRadius.circular(8),
               onTap: () {
                 Navigator.of(context).pop();
@@ -1021,6 +1201,36 @@ class _PageOverviewDialogState extends State<_PageOverviewDialog> {
   }
 }
 
+/// One chrome for every status pill in the document bar: 24 px tall, pill
+/// radius, same fill and hairline. Compact mode collapses to a 24 px circle
+/// carrying only the indicator.
+class _PillShell extends StatelessWidget {
+  const _PillShell({required this.child, this.compact = false});
+
+  final Widget child;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      width: compact ? 24 : null,
+      height: 24,
+      alignment: Alignment.center,
+      padding: compact
+          ? EdgeInsets.zero
+          : const EdgeInsets.symmetric(horizontal: 8),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHigh,
+        shape: compact ? BoxShape.circle : BoxShape.rectangle,
+        borderRadius: compact ? null : BorderRadius.circular(999),
+        border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.8)),
+      ),
+      child: child,
+    );
+  }
+}
+
 class _SyncPill extends StatelessWidget {
   const _SyncPill({required this.status, this.compact = false});
 
@@ -1036,44 +1246,19 @@ class _SyncPill extends StatelessWidget {
       SyncStatus.connecting => ('连接中', scheme.primary),
       SyncStatus.offline => ('离线', scheme.error),
     };
+    final dot = Container(
+      width: compact ? 7 : 6,
+      height: compact ? 7 : 6,
+      decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+    );
     if (compact) {
-      return Tooltip(
-        message: label,
-        child: Container(
-          width: 24,
-          height: 24,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: scheme.surfaceContainerHigh,
-            shape: BoxShape.circle,
-            border: Border.all(
-              color: scheme.outlineVariant.withValues(alpha: 0.8),
-            ),
-          ),
-          child: Container(
-            width: 7,
-            height: 7,
-            decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-          ),
-        ),
-      );
+      return Tooltip(message: label, child: _PillShell(compact: true, child: dot));
     }
-    return Container(
-      height: 24,
-      padding: const EdgeInsets.symmetric(horizontal: 9),
-      decoration: BoxDecoration(
-        color: scheme.surfaceContainerHigh,
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.8)),
-      ),
+    return _PillShell(
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Container(
-            width: 6,
-            height: 6,
-            decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-          ),
+          dot,
           const SizedBox(width: 6),
           Text(
             label,
@@ -1094,16 +1279,7 @@ class _ReadOnlyPill extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     return Tooltip(
       message: '通过只读链接打开，未建立编辑会话',
-      child: Container(
-        height: 24,
-        padding: const EdgeInsets.symmetric(horizontal: 8),
-        decoration: BoxDecoration(
-          color: scheme.surfaceContainerHigh,
-          borderRadius: BorderRadius.circular(999),
-          border: Border.all(
-            color: scheme.outlineVariant.withValues(alpha: 0.8),
-          ),
-        ),
+      child: _PillShell(
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -1150,32 +1326,15 @@ class _SavePill extends StatelessWidget {
     if (compact) {
       return Tooltip(
         message: '$label · $tooltip',
-        child: Container(
-          width: 24,
-          height: 24,
-          decoration: BoxDecoration(
-            color: scheme.surfaceContainerHigh,
-            shape: BoxShape.circle,
-            border: Border.all(
-              color: scheme.outlineVariant.withValues(alpha: 0.8),
-            ),
-          ),
+        child: _PillShell(
+          compact: true,
           child: Icon(icon, size: 13, color: color),
         ),
       );
     }
     return Tooltip(
       message: tooltip,
-      child: Container(
-        height: 24,
-        padding: const EdgeInsets.symmetric(horizontal: 8),
-        decoration: BoxDecoration(
-          color: scheme.surfaceContainerHigh,
-          borderRadius: BorderRadius.circular(999),
-          border: Border.all(
-            color: scheme.outlineVariant.withValues(alpha: 0.8),
-          ),
-        ),
+      child: _PillShell(
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -1223,207 +1382,405 @@ class _PredictionHud extends StatelessWidget {
 }
 
 class _ToolDock extends StatelessWidget {
-  const _ToolDock({required this.controller, this.dockKey});
+  const _ToolDock({
+    required this.controller,
+    this.dockKey,
+    this.onCopySelectionLink,
+  });
 
   final ViewerController controller;
   final GlobalKey? dockKey;
+  final VoidCallback? onCopySelectionLink;
+
+  /// Tablet-class screens (shortest side ≥ 600) get finger-sized targets.
+  static bool _touch(BuildContext context) =>
+      MediaQuery.sizeOf(context).shortestSide >= 600;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
+    final touch = _touch(context);
+    final side = MediaQuery.paddingOf(context);
     return Align(
       alignment: Alignment.bottomCenter,
       child: Padding(
         padding: EdgeInsets.only(
-          bottom: 16 + MediaQuery.paddingOf(context).bottom,
+          left: 12 + side.left,
+          right: 12 + side.right,
+          bottom: 14 + side.bottom,
         ),
+        // Both bars share one hit region: pointer events anywhere inside the
+        // stack are rejected before they can start a stroke.
         child: Listener(
           behavior: HitTestBehavior.opaque,
-          child: Container(
+          child: Column(
             key: dockKey,
-            padding: const EdgeInsets.all(5),
-            decoration: BoxDecoration(
-              color: scheme.surface.withValues(alpha: 0.96),
-              borderRadius: BorderRadius.circular(13),
-              border: Border.all(
-                color: scheme.outlineVariant.withValues(alpha: 0.8),
-              ),
-              boxShadow: [
-                BoxShadow(
-                  color: scheme.shadow.withValues(alpha: 0.12),
-                  blurRadius: 18,
-                  offset: const Offset(0, 6),
-                ),
-              ],
-            ),
-            child: Wrap(
-              alignment: WrapAlignment.center,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              runSpacing: 2,
-              children: [
-                _ToolButton(
-                  controller: controller,
-                  tool: ViewerTool.pen,
-                  icon: Icons.edit_rounded,
-                  label: '钢笔 (P)',
-                ),
-                _ToolButton(
-                  controller: controller,
-                  tool: ViewerTool.highlighter,
-                  icon: Icons.border_color_rounded,
-                  label: '荧光笔 (H)',
-                ),
-                _ToolButton(
-                  controller: controller,
-                  tool: ViewerTool.marker,
-                  icon: Icons.brush_rounded,
-                  label: '马克笔 (M)',
-                ),
-                _ToolButton(
-                  controller: controller,
-                  tool: ViewerTool.shape,
-                  icon: Icons.category_rounded,
-                  label: '形状 (S)',
-                ),
-                _ToolButton(
-                  controller: controller,
-                  tool: ViewerTool.laser,
-                  icon: Icons.flare_rounded,
-                  label: '激光 (G)',
-                ),
-                _ToolButton(
-                  controller: controller,
-                  tool: ViewerTool.eraser,
-                  icon: Icons.cleaning_services_rounded,
-                  label: '橡皮 (E)',
-                ),
-                _ToolButton(
-                  controller: controller,
-                  tool: ViewerTool.lasso,
-                  icon: Icons.highlight_alt_rounded,
-                  label: '套索 (L)',
-                ),
-                IconButton(
-                  tooltip: '插入文本 (T)',
-                  onPressed: controller.toggleTextPlacement,
-                  style: IconButton.styleFrom(
-                    backgroundColor: controller.textPlacement
-                        ? scheme.primaryContainer
-                        : null,
-                    foregroundColor: controller.textPlacement
-                        ? scheme.onPrimaryContainer
-                        : scheme.onSurfaceVariant,
-                    visualDensity: VisualDensity.compact,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (controller.hasSelection)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: _SelectionBar(
+                    controller: controller,
+                    touch: touch,
+                    onCopySelectionLink: onCopySelectionLink,
                   ),
-                  icon: const Icon(Icons.text_fields_rounded, size: 20),
                 ),
-                Container(
-                  width: 1,
-                  height: 24,
-                  margin: const EdgeInsets.symmetric(horizontal: 4),
-                  color: scheme.outlineVariant,
-                ),
-                IconButton(
-                  tooltip: '撤销 (Ctrl+Z)',
-                  onPressed: controller.canUndo ? controller.undo : null,
-                  icon: const Icon(Icons.undo_rounded, size: 20),
-                ),
-                if (controller.hasSelection)
-                  IconButton(
-                    tooltip: '复制选中 (Ctrl+D)',
-                    onPressed: controller.duplicateSelection,
-                    icon: const Icon(Icons.copy_all_rounded, size: 20),
-                  ),
-                if (controller.hasSelection)
-                  IconButton(
-                    tooltip: '缩小选中',
-                    onPressed: () => controller.scaleSelection(0.9),
-                    icon: const Icon(Icons.zoom_out_rounded, size: 20),
-                  ),
-                if (controller.hasSelection)
-                  IconButton(
-                    tooltip: '放大选中',
-                    onPressed: () => controller.scaleSelection(1.1),
-                    icon: const Icon(Icons.zoom_in_rounded, size: 20),
-                  ),
-                if (controller.hasSelection)
-                  IconButton(
-                    tooltip: '顺时针旋转 90°',
-                    onPressed: () => controller.rotateSelection(-math.pi / 2),
-                    icon: const Icon(Icons.rotate_right_rounded, size: 20),
-                  ),
-                if (controller.hasSelection)
-                  PopupMenuButton<int>(
-                    tooltip: '修改选中颜色',
-                    onSelected: controller.recolorSelection,
-                    icon: const Icon(Icons.palette_outlined, size: 20),
-                    itemBuilder: (context) {
-                      const colors = <(int, String)>[
-                        (0x111827ff, '墨黑'),
-                        (0x2563ebff, '蓝色'),
-                        (0xdc2626ff, '红色'),
-                        (0x16a34aff, '绿色'),
-                        (0x9333eaff, '紫色'),
-                        (0xf59e0bff, '橙色'),
-                        (0xffd400ff, '黄色'),
-                        (0x64748bff, '灰色'),
-                      ];
-                      return <PopupMenuEntry<int>>[
-                        for (final (color, label) in colors)
-                          PopupMenuItem<int>(
-                            value: color,
-                            child: Row(
-                              children: [
-                                Container(
-                                  width: 18,
-                                  height: 18,
-                                  decoration: BoxDecoration(
-                                    color: _rgba(color),
-                                    shape: BoxShape.circle,
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                Text(label),
-                              ],
-                            ),
-                          ),
-                      ];
-                    },
-                  ),
-                if (controller.hasSelection)
-                  IconButton(
-                    tooltip: '删除选中 (Delete)',
-                    onPressed: controller.deleteSelection,
-                    icon: const Icon(Icons.delete_outline_rounded, size: 20),
-                  ),
-                if (controller.hasSelection)
-                  IconButton(
-                    tooltip: '取消选择 (Esc)',
-                    onPressed: controller.clearSelection,
-                    icon: const Icon(Icons.close_rounded, size: 20),
-                  ),
-                IconButton(
-                  tooltip: controller.predictionEnabled ? '笔迹预测：开' : '笔迹预测：关',
-                  onPressed: () => controller.setPredictionEnabled(
-                    !controller.predictionEnabled,
-                  ),
-                  icon: const Icon(Icons.auto_fix_high_rounded, size: 19),
-                  color: controller.predictionEnabled
-                      ? scheme.primary
-                      : scheme.onSurfaceVariant,
-                ),
-                IconButton(
-                  tooltip: '画笔设置',
-                  onPressed: () => _showBrushDialog(context, controller),
-                  icon: const Icon(Icons.tune_rounded, size: 20),
-                ),
-              ],
-            ),
+              _PrimaryDock(controller: controller, touch: touch),
+            ],
           ),
         ),
       ),
     );
+  }
+}
+
+/// Shared floating-bar chrome so every dock reads as one surface.
+class _DockSurface extends StatelessWidget {
+  const _DockSurface({required this.child, this.scrollable = false});
+
+  final Widget child;
+  final bool scrollable;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final content = ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 760),
+      child: child,
+    );
+    return Container(
+      padding: const EdgeInsets.all(5),
+      decoration: BoxDecoration(
+        color: scheme.surface.withValues(alpha: 0.96),
+        borderRadius: BorderRadius.circular(13),
+        border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.8)),
+        boxShadow: [
+          BoxShadow(
+            color: scheme.shadow.withValues(alpha: 0.12),
+            blurRadius: 18,
+            offset: const Offset(0, 6),
+          ),
+        ],
+      ),
+      // Narrow windows scroll sideways instead of wrapping into rows that
+      // would cover the page.
+      child: scrollable
+          ? SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              physics: const ClampingScrollPhysics(),
+              child: content,
+            )
+          : content,
+    );
+  }
+}
+
+/// Drawing tools plus undo/prediction/brush settings. One row on desktop and
+/// tablet widths; two centered rows on phones so nothing scrolls out of reach.
+class _PrimaryDock extends StatelessWidget {
+  const _PrimaryDock({required this.controller, required this.touch});
+
+  final ViewerController controller;
+  final bool touch;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final size = Size.square(touch ? 44 : 36);
+    final tools = <Widget>[
+      _ToolButton(
+        controller: controller,
+        tool: ViewerTool.pen,
+        icon: Icons.edit_rounded,
+        label: '钢笔 (P)',
+        touch: touch,
+      ),
+      _ToolButton(
+        controller: controller,
+        tool: ViewerTool.highlighter,
+        icon: Icons.border_color_rounded,
+        label: '荧光笔 (H)',
+        touch: touch,
+      ),
+      _ToolButton(
+        controller: controller,
+        tool: ViewerTool.marker,
+        icon: Icons.brush_rounded,
+        label: '马克笔 (M)',
+        touch: touch,
+      ),
+      _ToolButton(
+        controller: controller,
+        tool: ViewerTool.shape,
+        icon: Icons.category_rounded,
+        label: '形状 (S)',
+        touch: touch,
+      ),
+      IconButton(
+        tooltip: '图形资产',
+        onPressed: () => _ToolDockDialogs.showShapeAssets(context, controller),
+        style: IconButton.styleFrom(
+          minimumSize: size,
+          foregroundColor: scheme.onSurfaceVariant,
+        ),
+        icon: const Icon(Icons.interests_rounded, size: 20),
+      ),
+      _ToolButton(
+        controller: controller,
+        tool: ViewerTool.laser,
+        icon: Icons.flare_rounded,
+        label: '激光 (G)',
+        touch: touch,
+      ),
+      _ToolButton(
+        controller: controller,
+        tool: ViewerTool.eraser,
+        icon: Icons.cleaning_services_rounded,
+        label: '橡皮 (E)',
+        touch: touch,
+      ),
+      _ToolButton(
+        controller: controller,
+        tool: ViewerTool.lasso,
+        icon: Icons.highlight_alt_rounded,
+        label: '套索 (L)',
+        touch: touch,
+      ),
+      IconButton(
+        tooltip: '插入文本 (T)',
+        onPressed: controller.toggleTextPlacement,
+        style: IconButton.styleFrom(
+          backgroundColor: controller.textPlacement
+              ? scheme.primaryContainer
+              : null,
+          foregroundColor: controller.textPlacement
+              ? scheme.onPrimaryContainer
+              : scheme.onSurfaceVariant,
+          minimumSize: size,
+        ),
+        icon: const Icon(Icons.text_fields_rounded, size: 20),
+      ),
+    ];
+    final actions = <Widget>[
+      IconButton(
+        tooltip: '撤销 (Ctrl+Z)',
+        onPressed: controller.canUndo ? controller.undo : null,
+        style: IconButton.styleFrom(minimumSize: size),
+        icon: const Icon(Icons.undo_rounded, size: 20),
+      ),
+      IconButton(
+        tooltip: controller.predictionEnabled ? '笔迹预测：开' : '笔迹预测：关',
+        onPressed: () => controller.setPredictionEnabled(
+          !controller.predictionEnabled,
+        ),
+        style: IconButton.styleFrom(minimumSize: size),
+        icon: const Icon(Icons.auto_fix_high_rounded, size: 19),
+        color: controller.predictionEnabled
+            ? scheme.primary
+            : scheme.onSurfaceVariant,
+      ),
+      IconButton(
+        tooltip: '画笔设置',
+        onPressed: () => _ToolDockDialogs._showBrushDialog(context, controller),
+        style: IconButton.styleFrom(minimumSize: size),
+        icon: const Icon(Icons.tune_rounded, size: 20),
+      ),
+    ];
+
+    if (MediaQuery.sizeOf(context).width >= 620) {
+      return _DockSurface(
+        scrollable: true,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ...tools,
+            Container(
+              width: 1,
+              height: 24,
+              margin: const EdgeInsets.symmetric(horizontal: 4),
+              color: scheme.outlineVariant,
+            ),
+            ...actions,
+          ],
+        ),
+      );
+    }
+    return _DockSurface(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(mainAxisSize: MainAxisSize.min, children: tools),
+          Container(
+            width: 56,
+            height: 1,
+            margin: const EdgeInsets.symmetric(vertical: 4),
+            color: scheme.outlineVariant.withValues(alpha: 0.7),
+          ),
+          Row(mainAxisSize: MainAxisSize.min, children: actions),
+        ],
+      ),
+    );
+  }
+}
+
+/// Contextual actions for the current lasso selection. Sits above the primary
+/// dock so a selection never grows the tool row.
+class _SelectionBar extends StatelessWidget {
+  const _SelectionBar({
+    required this.controller,
+    required this.touch,
+    this.onCopySelectionLink,
+  });
+
+  final ViewerController controller;
+  final bool touch;
+  final VoidCallback? onCopySelectionLink;
+
+  @override
+  Widget build(BuildContext context) {
+    final size = Size.square(touch ? 44 : 36);
+    return _DockSurface(
+      scrollable: true,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            child: Text(
+              '已选 ${controller.selectionCount} 项',
+              style: Theme.of(context).textTheme.labelMedium,
+            ),
+          ),
+          IconButton(
+            tooltip: '复制选区双链',
+            onPressed: onCopySelectionLink,
+            style: IconButton.styleFrom(minimumSize: size),
+            icon: const Icon(Icons.link_rounded, size: 20),
+          ),
+          IconButton(
+            tooltip: '复制选中 (Ctrl+D)',
+            onPressed: controller.duplicateSelection,
+            style: IconButton.styleFrom(minimumSize: size),
+            icon: const Icon(Icons.copy_all_rounded, size: 20),
+          ),
+          IconButton(
+            tooltip: '缩小选中',
+            onPressed: () => controller.scaleSelection(0.9),
+            style: IconButton.styleFrom(minimumSize: size),
+            icon: const Icon(Icons.zoom_out_rounded, size: 20),
+          ),
+          IconButton(
+            tooltip: '放大选中',
+            onPressed: () => controller.scaleSelection(1.1),
+            style: IconButton.styleFrom(minimumSize: size),
+            icon: const Icon(Icons.zoom_in_rounded, size: 20),
+          ),
+          IconButton(
+            tooltip: '顺时针旋转 90°',
+            onPressed: () => controller.rotateSelection(-math.pi / 2),
+            style: IconButton.styleFrom(minimumSize: size),
+            icon: const Icon(Icons.rotate_right_rounded, size: 20),
+          ),
+          PopupMenuButton<int>(
+            tooltip: '修改选中颜色',
+            onSelected: controller.recolorSelection,
+            icon: const Icon(Icons.palette_outlined, size: 20),
+            itemBuilder: (context) {
+              const colors = <(int, String)>[
+                (0x111827ff, '墨黑'),
+                (0x2563ebff, '蓝色'),
+                (0xdc2626ff, '红色'),
+                (0x16a34aff, '绿色'),
+                (0x9333eaff, '紫色'),
+                (0xf59e0bff, '橙色'),
+                (0xffd400ff, '黄色'),
+                (0x64748bff, '灰色'),
+              ];
+              return <PopupMenuEntry<int>>[
+                for (final (color, label) in colors)
+                  PopupMenuItem<int>(
+                    value: color,
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 18,
+                          height: 18,
+                          decoration: BoxDecoration(
+                            color: _ToolDockDialogs._rgba(color),
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(label),
+                      ],
+                    ),
+                  ),
+              ];
+            },
+          ),
+          IconButton(
+            tooltip: '删除选中 (Delete)',
+            onPressed: controller.deleteSelection,
+            style: IconButton.styleFrom(
+              minimumSize: size,
+              foregroundColor: Theme.of(context).colorScheme.error,
+            ),
+            icon: const Icon(Icons.delete_outline_rounded, size: 20),
+          ),
+          IconButton(
+            tooltip: '取消选择 (Esc)',
+            onPressed: controller.clearSelection,
+            style: IconButton.styleFrom(minimumSize: size),
+            icon: const Icon(Icons.close_rounded, size: 20),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ToolDockDialogs {
+  const _ToolDockDialogs._();
+
+  /// Picker for preset vector shapes. Picking one inserts it at the centre of
+  /// the visible page area and switches to the selection tool.
+  static Future<void> showShapeAssets(
+    BuildContext context,
+    ViewerController controller,
+  ) async {
+    final kind = await showDialog<ShapeAssetKind>(
+      context: context,
+      builder: (context) {
+        final scheme = Theme.of(context).colorScheme;
+        return AlertDialog(
+          title: const Text('图形资产'),
+          content: SizedBox(
+            width: 360,
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: <Widget>[
+                for (final kind in ShapeAssetKind.values)
+                  _ShapeAssetTile(
+                    kind: kind,
+                    color: scheme.onSurface,
+                    border: scheme.outlineVariant,
+                    onTap: () => Navigator.of(context).pop(kind),
+                  ),
+              ],
+            ),
+          ),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('取消'),
+            ),
+          ],
+        );
+      },
+    );
+    if (kind == null || !context.mounted) return;
+    controller.insertShapeAsset(kind);
   }
 
   static Future<void> _showBrushDialog(
@@ -1549,10 +1906,40 @@ class _ToolDock extends StatelessWidget {
                             ),
                         ],
                       ),
+                      if (tool == ViewerTool.shape)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 12),
+                          child: Text(
+                            '抬笔后自动吸附为直线、箭头、矩形、椭圆、三角形或多边形；'
+                            '识别失败保留原笔迹。',
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ),
                       if (tool == ViewerTool.pen || tool == ViewerTool.shape)
-                        _pressureCurveControls(context, controller, setState),
+                        PressureControls(
+                          curve: controller.brushes.pressureCurve,
+                          gain: controller.brushes.pressureGain,
+                          onCurveChanged: (curve) {
+                            setState(() {});
+                            controller.setPressureCurve(curve);
+                            unawaited(
+                              PredictionSettings.savePressureCurve(curve),
+                            );
+                          },
+                          onGainChanged: (value) {
+                            setState(() {});
+                            controller.setPressureGain(value);
+                          },
+                          onGainChangeEnd: (value) {
+                            unawaited(
+                              PredictionSettings.savePressureGain(value),
+                            );
+                          },
+                        ),
                       if (!kIsWeb &&
-                          defaultTargetPlatform == TargetPlatform.android &&
+                          (defaultTargetPlatform == TargetPlatform.android ||
+                              defaultTargetPlatform ==
+                                  TargetPlatform.windows) &&
                           (tool == ViewerTool.pen ||
                               tool == ViewerTool.shape ||
                               tool == ViewerTool.highlighter ||
@@ -1609,6 +1996,9 @@ class _ToolDock extends StatelessWidget {
     ViewerController controller,
     StateSetter setState,
   ) {
+    if (defaultTargetPlatform != TargetPlatform.android) {
+      return const SizedBox.shrink();
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1623,75 +2013,6 @@ class _ToolDock extends StatelessWidget {
             controller.setNativeInkEnabled(value);
             unawaited(PredictionSettings.saveNativeInkEnabled(value));
           },
-        ),
-      ],
-    );
-  }
-
-  static Widget _pressureCurveControls(
-    BuildContext context,
-    ViewerController controller,
-    StateSetter setState,
-  ) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const Divider(height: 24),
-        Text(
-          '压感曲线',
-          style: Theme.of(context).textTheme.bodyMedium
-              ?.copyWith(fontWeight: FontWeight.w600),
-        ),
-        const SizedBox(height: 6),
-        SegmentedButton<PressureCurve>(
-          showSelectedIcon: false,
-          segments: const <ButtonSegment<PressureCurve>>[
-            ButtonSegment<PressureCurve>(
-              value: PressureCurve.soft,
-              label: Text('柔和'),
-            ),
-            ButtonSegment<PressureCurve>(
-              value: PressureCurve.linear,
-              label: Text('线性'),
-            ),
-            ButtonSegment<PressureCurve>(
-              value: PressureCurve.firm,
-              label: Text('硬朗'),
-            ),
-          ],
-          selected: <PressureCurve>{controller.brushes.pressureCurve},
-          onSelectionChanged: (selection) {
-            final curve = selection.first;
-            setState(() {});
-            controller.setPressureCurve(curve);
-            unawaited(PredictionSettings.savePressureCurve(curve));
-          },
-        ),
-        const SizedBox(height: 8),
-        Text('压感力度 ${controller.brushes.pressureGain.toStringAsFixed(2)}×'),
-        Slider(
-          value: controller.brushes.pressureGain,
-          min: 0.5,
-          max: 2.0,
-          divisions: 30,
-          onChanged: (value) {
-            setState(() {});
-            controller.setPressureGain(value);
-          },
-          onChangeEnd: (value) {
-            unawaited(PredictionSettings.savePressureGain(value));
-          },
-        ),
-        Text(
-          '力度越大，轻压和重压的粗细差越明显；1.00× 为线性。',
-          style: Theme.of(context).textTheme.bodySmall
-              ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
-        ),
-        const SizedBox(height: 4),
-        Text(
-          '柔和更容易出粗线；硬朗需要更大力气，适合精细书写。',
-          style: Theme.of(context).textTheme.bodySmall
-              ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
         ),
       ],
     );
@@ -1788,18 +2109,123 @@ class _ToolDock extends StatelessWidget {
   }
 }
 
+/// One pickable shape preset in the asset dialog.
+class _ShapeAssetTile extends StatelessWidget {
+  const _ShapeAssetTile({
+    required this.kind,
+    required this.color,
+    required this.border,
+    required this.onTap,
+  });
+
+  final ShapeAssetKind kind;
+  final Color color;
+  final Color border;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(10),
+      onTap: onTap,
+      child: Container(
+        width: 98,
+        height: 80,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: border),
+        ),
+        child: Column(
+          children: <Widget>[
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(10, 8, 10, 4),
+                child: SizedBox.expand(
+                  child: CustomPaint(
+                    painter: _ShapeAssetPreviewPainter(
+                      kind: kind,
+                      color: color,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: Text(
+                kind.label,
+                style: Theme.of(context).textTheme.labelSmall,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ShapeAssetPreviewPainter extends CustomPainter {
+  const _ShapeAssetPreviewPainter({required this.kind, required this.color});
+
+  final ShapeAssetKind kind;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final width = math.max(8.0, size.width * 0.82);
+    final height = math.max(8.0, size.height * 0.82);
+    final aspect = kind == ShapeAssetKind.rectangle ||
+            kind == ShapeAssetKind.ellipse
+        ? 0.72
+        : 1.0;
+    final points = shapeAssetPoints(
+      kind,
+      centerX: 0,
+      centerY: 0,
+      width: width,
+      height: height * aspect,
+    );
+    if (points.length < 2) return;
+    canvas.save();
+    canvas.translate(size.width / 2, size.height / 2);
+    canvas.scale(1, -1); // canonical y-up -> screen y-down
+    final path = Path()..moveTo(points.first.x, points.first.y);
+    for (var index = 1; index < points.length; index += 1) {
+      path.lineTo(points[index].x, points[index].y);
+    }
+    if (kind.closed) path.close();
+    canvas.drawPath(
+      path,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round
+        ..isAntiAlias = true
+        ..color = color,
+    );
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(covariant _ShapeAssetPreviewPainter oldDelegate) =>
+      oldDelegate.kind != kind || oldDelegate.color != color;
+}
+
 class _ToolButton extends StatelessWidget {
   const _ToolButton({
     required this.controller,
     required this.tool,
     required this.icon,
     required this.label,
+    this.touch = false,
   });
 
   final ViewerController controller;
   final ViewerTool tool;
   final IconData icon;
   final String label;
+  final bool touch;
 
   @override
   Widget build(BuildContext context) {
@@ -1814,7 +2240,7 @@ class _ToolButton extends StatelessWidget {
           foregroundColor: selected
               ? scheme.onPrimaryContainer
               : scheme.onSurfaceVariant,
-          visualDensity: VisualDensity.compact,
+          minimumSize: Size.square(touch ? 44 : 36),
         ),
         icon: Icon(icon, size: 20),
       ),

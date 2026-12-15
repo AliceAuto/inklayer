@@ -2,6 +2,39 @@
 /// 的服务端返回结构保持一致。
 library;
 
+/// 一个已注册的 vault（Obsidian 插件实例）。
+///
+/// 文档库用它把多仓库的 PDF 分开显示；请求文档列表时通过
+/// `X-InkLayer-Vault` 头把服务端绑定到选中的 vault。
+class VaultSummary {
+  const VaultSummary({
+    required this.vaultId,
+    required this.name,
+    required this.docCount,
+    this.root,
+  });
+
+  factory VaultSummary.fromJson(Map<String, dynamic> json) {
+    final root = json['root'];
+    return VaultSummary(
+      vaultId: _asString(json['vault_id']),
+      name: _asString(json['name']),
+      root: root is String && root.isNotEmpty ? root : null,
+      docCount: _asInt(json['doc_count']),
+    );
+  }
+
+  final String vaultId;
+  final String name;
+  final String? root;
+  final int docCount;
+
+  String get label {
+    if (name.trim().isNotEmpty) return name.trim();
+    return vaultId.length <= 8 ? vaultId : vaultId.substring(0, 8);
+  }
+}
+
 /// 文档列表项（`docs[]` 中的一项）。
 class DocSummary {
   const DocSummary({
@@ -12,13 +45,16 @@ class DocSummary {
     required this.epoch,
     required this.inkRev,
     required this.status,
+    this.vaultPath,
     this.lastSeenAt,
   });
 
   factory DocSummary.fromJson(Map<String, dynamic> json) {
+    final vaultPath = json['vault_path'];
     return DocSummary(
       docId: _asString(json['doc_id']),
       path: _asString(json['path']),
+      vaultPath: vaultPath is String && vaultPath.isNotEmpty ? vaultPath : null,
       byteSize: _asInt(json['byte_size']),
       pageCount: _asInt(json['page_count']),
       epoch: _asInt(json['epoch']),
@@ -30,6 +66,10 @@ class DocSummary {
 
   final String docId;
   final String path;
+
+  /// 服务端逻辑路径（vault 相对路径）。它不代表宿主机的真实地址；
+  /// 用于按仓库目录树组织资源，可与 [path] 完全不同。
+  final String? vaultPath;
   final int byteSize;
   final int pageCount;
   final int epoch;
@@ -37,9 +77,12 @@ class DocSummary {
   final String status;
   final int? lastSeenAt;
 
+  /// 逻辑路径：优先使用服务端 vault 相对路径，便于跨宿主组织。
+  String get displayPath => vaultPath ?? path;
+
   /// 路径最后一段，作为列表中的文件名显示。
   String get fileName {
-    final parts = path
+    final parts = displayPath
         .split(RegExp(r'[\\/]'))
         .where((part) => part.isNotEmpty)
         .toList(growable: false);
@@ -48,7 +91,7 @@ class DocSummary {
 
   /// 文件所在目录（统一使用 `/` 分隔，便于跨平台展示）。
   String get parentPath {
-    final normalized = path.replaceAll('\\', '/');
+    final normalized = displayPath.replaceAll('\\', '/');
     final slash = normalized.lastIndexOf('/');
     if (slash <= 0) {
       return '';
@@ -164,6 +207,7 @@ class ScanReport {
     this.added = 0,
     this.updated = 0,
     this.skipped = 0,
+    this.missing = 0,
     this.errors = const <String>[],
   });
 
@@ -173,6 +217,7 @@ class ScanReport {
       added: _asInt(json['added']),
       updated: _asInt(json['updated']),
       skipped: _asInt(json['skipped']),
+      missing: _asInt(json['missing']),
       errors: rawErrors is List
           ? List.unmodifiable(rawErrors.map((item) => item.toString()))
           : const <String>[],
@@ -182,13 +227,16 @@ class ScanReport {
   final int added;
   final int updated;
   final int skipped;
+  final int missing;
   final List<String> errors;
 
   int get total => added + updated + skipped;
 
   /// 扫描结果的中文摘要。
   String get summary {
-    final base = '扫描完成：新增 $added，更新 $updated，跳过 $skipped';
+    final base =
+        '扫描完成：新增 $added，更新 $updated，跳过 $skipped'
+        '${missing > 0 ? '，缺失 $missing' : ''}';
     if (errors.isEmpty) {
       return base;
     }

@@ -63,9 +63,35 @@ pub fn build_text_annotation(
         .clamp(1.0, MAX_TEXT_WIDTH_PT);
     let height = (lines.len().max(1) as f32 * line_height + TEXT_PADDING_PT * 2.0).max(1.0);
 
-    let mut content = String::with_capacity(text.text.len() * 64 + 128);
+    // Object rotation in canonical radians (counter-clockwise). The glyphs are
+    // drawn unrotated into `width x height`; a `cm` around the box centre maps
+    // them into the rotated appearance box.
+    let rotation = text.rotation;
+    let (cos, sin) = (rotation.cos(), rotation.sin());
+    let rotated = rotation.abs() > 1e-4;
+    let box_width = if rotated {
+        width * cos.abs() + height * sin.abs()
+    } else {
+        width
+    };
+    let box_height = if rotated {
+        width * sin.abs() + height * cos.abs()
+    } else {
+        height
+    };
+
+    let mut content = String::with_capacity(text.text.len() * 64 + 160);
     let (r, g, b) = rgba_to_rgb(text.color_rgba);
     content.push_str("q\n");
+    if rotated {
+        let e = box_width / 2.0 - (cos * width / 2.0 - sin * height / 2.0);
+        let f = box_height / 2.0 - (sin * width / 2.0 + cos * height / 2.0);
+        let _ = writeln!(
+            content,
+            "{cos:.6} {sin:.6} {:.6} {cos:.6} {e:.6} {f:.6} cm",
+            -sin
+        );
+    }
     let _ = writeln!(content, "{r:.3} {g:.3} {b:.3} rg");
     for (line_index, line) in lines.iter().enumerate() {
         let baseline = height - TEXT_PADDING_PT - ascent - line_index as f32 * line_height;
@@ -97,18 +123,18 @@ pub fn build_text_annotation(
         Object::Array(vec![
             Object::Integer(0),
             Object::Integer(0),
-            Object::Real(round3(width)),
-            Object::Real(round3(height)),
+            Object::Real(round3(box_width)),
+            Object::Real(round3(box_height)),
         ]),
     );
     appearance_dict.set("Resources", Object::Dictionary(Dictionary::new()));
     let appearance = Stream::new(appearance_dict, content.into_bytes());
 
     let rect = [
-        page.crop[0] + text.x,
-        page.crop[1] + text.y - height,
-        page.crop[0] + text.x + width,
-        page.crop[1] + text.y,
+        page.crop[0] + text.x + (width - box_width) / 2.0,
+        page.crop[1] + text.y - height + (height - box_height) / 2.0,
+        page.crop[0] + text.x + (width + box_width) / 2.0,
+        page.crop[1] + text.y - height + (height + box_height) / 2.0,
     ];
     let mut annot = Dictionary::new();
     annot.set("Type", Object::Name(b"Annot".to_vec()));

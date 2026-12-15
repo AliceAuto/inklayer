@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../api/api_client.dart';
@@ -14,14 +17,18 @@ class LibraryPanel extends StatefulWidget {
     required this.onOpenDoc,
     this.selectedDocId,
     this.onClose,
+    this.refreshNonce = 0,
   });
 
   final ApiClient api;
   final ValueChanged<String> onOpenDoc;
   final String? selectedDocId;
 
-  /// 移动端抽屉中显示关闭按钮。
+  /// Mobile drawer close button.
   final VoidCallback? onClose;
+
+  /// Increment to reload the document list (e.g. after a share-sheet import).
+  final int refreshNonce;
 
   @override
   State<LibraryPanel> createState() => _LibraryPanelState();
@@ -31,8 +38,14 @@ class _LibraryPanelState extends State<LibraryPanel> {
   final TextEditingController _searchController = TextEditingController();
 
   List<DocSummary> _docs = const <DocSummary>[];
+  List<VaultSummary> _vaults = const <VaultSummary>[];
+  String? _vaultId;
   bool _loading = true;
   bool _scanning = false;
+  bool _importing = false;
+  bool _treeMode = true;
+  bool _vaultInitialized = false;
+  final Set<String> _collapsedFolders = <String>{};
   String? _error;
   String _query = '';
   int _requestSerial = 0;
@@ -47,7 +60,13 @@ class _LibraryPanelState extends State<LibraryPanel> {
   void didUpdateWidget(LibraryPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.api, widget.api)) {
+      _vaultId = null;
+      _vaultInitialized = false;
       _load();
+      return;
+    }
+    if (oldWidget.refreshNonce != widget.refreshNonce) {
+      _load(silent: true);
     }
   }
 
@@ -80,11 +99,34 @@ class _LibraryPanelState extends State<LibraryPanel> {
       });
     }
     try {
-      final docs = await widget.api.listDocs();
+      var vaults = _vaults;
+      try {
+        vaults = await widget.api.listVaults();
+      } catch (_) {
+        // 旧服务端没有 vault 接口时保持“全部文档”视图。
+      }
+      var vaultId = _vaultId;
+      if (vaultId != null &&
+          vaults.isNotEmpty &&
+          !vaults.any((vault) => vault.vaultId == vaultId)) {
+        vaultId = null;
+      }
+      // Server resources are organized by vault-relative paths. Select the
+      // most recently active vault on first load so the default view is the
+      // resource tree, not a tree of host filesystem paths.
+      if (!_vaultInitialized) {
+        _vaultInitialized = true;
+        if (vaultId == null && vaults.isNotEmpty) {
+          vaultId = vaults.first.vaultId;
+        }
+      }
+      final docs = await widget.api.listDocs(vaultId: vaultId);
       if (!mounted || serial != _requestSerial) {
         return;
       }
       setState(() {
+        _vaults = vaults;
+        _vaultId = vaultId;
         _docs = docs;
         _loading = false;
         _error = null;
@@ -114,7 +156,7 @@ class _LibraryPanelState extends State<LibraryPanel> {
     }
     setState(() => _scanning = true);
     try {
-      final report = await widget.api.scan();
+      final report = await widget.api.scan(vaultId: _vaultId);
       await _load(silent: true);
       if (!mounted) {
         return;
@@ -132,6 +174,42 @@ class _LibraryPanelState extends State<LibraryPanel> {
       if (mounted) {
         setState(() => _scanning = false);
       }
+    }
+  }
+
+  Future<void> _importPdf() async {
+    if (_importing) return;
+    PlatformFile? file;
+    try {
+      file = await FilePicker.pickFile(
+        dialogTitle: '导入 PDF',
+        type: FileType.custom,
+        allowedExtensions: const <String>['pdf'],
+      );
+    } catch (error) {
+      if (mounted) _showMessage('无法打开文件选择器：$error');
+      return;
+    }
+    if (file == null) return;
+    setState(() => _importing = true);
+    _showMessage('正在导入 ${file.name}…');
+    try {
+      final bytes = await file.readAsBytes();
+      final doc = await widget.api.importPdf(
+        name: file.name,
+        bytes: bytes,
+        vaultId: _vaultId,
+      );
+      await _load(silent: true);
+      if (!mounted) return;
+      _showMessage('已导入 ${doc.path}');
+      widget.onOpenDoc(doc.docId);
+    } on ApiException catch (error) {
+      if (mounted) _showMessage(error.message);
+    } catch (error) {
+      if (mounted) _showMessage('导入失败：$error');
+    } finally {
+      if (mounted) setState(() => _importing = false);
     }
   }
 
@@ -211,6 +289,24 @@ class _LibraryPanelState extends State<LibraryPanel> {
     setState(() => _query = '');
   }
 
+  void _toggleTreeMode() {
+    if (_vaultId == null) return;
+    setState(() => _treeMode = !_treeMode);
+  }
+
+  void _handleMenuAction(_LibraryAction action) {
+    switch (action) {
+      case _LibraryAction.toggleView:
+        _toggleTreeMode();
+      case _LibraryAction.refresh:
+        unawaited(_load());
+      case _LibraryAction.scan:
+        unawaited(_rescan());
+      case _LibraryAction.close:
+        widget.onClose?.call();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -223,58 +319,228 @@ class _LibraryPanelState extends State<LibraryPanel> {
         children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 12, 8, 4),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Row(
-                    children: [
-                      Text('文档库', style: theme.textTheme.titleMedium),
-                      const SizedBox(width: 8),
-                      _CountBadge(
-                        count: _visibleDocs.length,
-                        total: _docs.length,
-                        filtered: _query.trim().isNotEmpty,
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                // Narrow drawers keep one primary action plus an overflow menu
+                // so the header never drops or clips its controls.
+                final dense = constraints.maxWidth < 330;
+                return Row(
+                  children: [
+                    Expanded(
+                      child: Row(
+                        children: [
+                          Text('文档库', style: theme.textTheme.titleMedium),
+                          const SizedBox(width: 8),
+                          _CountBadge(
+                            count: _visibleDocs.length,
+                            total: _docs.length,
+                            filtered: _query.trim().isNotEmpty,
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (!dense) ...[
+                      IconButton(
+                        tooltip: _vaultId == null
+                            ? '选择仓库后可按文件夹组织'
+                            : (_treeMode ? '切换为平铺视图' : '切换为文件夹视图'),
+                        onPressed: _vaultId == null ? null : _toggleTreeMode,
+                        icon: Icon(
+                          _treeMode
+                              ? Icons.view_list_rounded
+                              : Icons.account_tree_outlined,
+                          size: 19,
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: '刷新列表',
+                        onPressed: _loading ? null : () => _load(),
+                        icon: _loading && _docs.isNotEmpty
+                            ? SizedBox(
+                                width: 15,
+                                height: 15,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: scheme.primary,
+                                ),
+                              )
+                            : const Icon(Icons.refresh_rounded, size: 19),
+                      ),
+                      IconButton(
+                        tooltip: '重新扫描',
+                        onPressed: _scanning ? null : _rescan,
+                        icon: _scanning
+                            ? SizedBox(
+                                width: 15,
+                                height: 15,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: scheme.primary,
+                                ),
+                              )
+                            : const Icon(Icons.manage_search_rounded, size: 20),
+                      ),
+                      IconButton(
+                        tooltip: '导入 PDF',
+                        onPressed: _importing ? null : _importPdf,
+                        icon: _importing
+                            ? SizedBox(
+                                width: 15,
+                                height: 15,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: scheme.primary,
+                                ),
+                              )
+                            : const Icon(Icons.upload_file_rounded, size: 20),
+                      ),
+                      if (widget.onClose != null)
+                        IconButton(
+                          tooltip: '关闭文档库',
+                          onPressed: widget.onClose,
+                          icon: const Icon(Icons.close_rounded, size: 19),
+                        ),
+                    ] else ...[
+                      IconButton(
+                        tooltip: '导入 PDF',
+                        onPressed: _importing ? null : _importPdf,
+                        icon: _importing
+                            ? SizedBox(
+                                width: 15,
+                                height: 15,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: scheme.primary,
+                                ),
+                              )
+                            : const Icon(Icons.upload_file_rounded, size: 20),
+                      ),
+                      PopupMenuButton<_LibraryAction>(
+                        tooltip: '更多操作',
+                        iconSize: 20,
+                        position: PopupMenuPosition.under,
+                        onSelected: _handleMenuAction,
+                        itemBuilder: (context) => [
+                          PopupMenuItem<_LibraryAction>(
+                            value: _LibraryAction.toggleView,
+                            enabled: _vaultId != null,
+                            child: ListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              leading: Icon(
+                                _treeMode
+                                    ? Icons.view_list_rounded
+                                    : Icons.account_tree_outlined,
+                                size: 19,
+                              ),
+                              title: Text(
+                                _treeMode ? '平铺视图' : '文件夹视图',
+                              ),
+                            ),
+                          ),
+                          PopupMenuItem<_LibraryAction>(
+                            value: _LibraryAction.refresh,
+                            enabled: !_loading,
+                            child: const ListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              leading: Icon(Icons.refresh_rounded, size: 19),
+                              title: Text('刷新列表'),
+                            ),
+                          ),
+                          PopupMenuItem<_LibraryAction>(
+                            value: _LibraryAction.scan,
+                            enabled: !_scanning,
+                            child: const ListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              leading: Icon(
+                                Icons.manage_search_rounded,
+                                size: 20,
+                              ),
+                              title: Text('重新扫描'),
+                            ),
+                          ),
+                          if (widget.onClose != null) ...[
+                            const PopupMenuDivider(),
+                            PopupMenuItem<_LibraryAction>(
+                              value: _LibraryAction.close,
+                              child: const ListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                leading: Icon(Icons.close_rounded, size: 19),
+                                title: Text('关闭文档库'),
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
                     ],
-                  ),
-                ),
-                IconButton(
-                  tooltip: '刷新列表',
-                  onPressed: _loading ? null : () => _load(),
-                  icon: _loading && _docs.isNotEmpty
-                      ? SizedBox(
-                          width: 15,
-                          height: 15,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: scheme.primary,
-                          ),
-                        )
-                      : const Icon(Icons.refresh_rounded, size: 19),
-                ),
-                IconButton(
-                  tooltip: '重新扫描',
-                  onPressed: _scanning ? null : _rescan,
-                  icon: _scanning
-                      ? SizedBox(
-                          width: 15,
-                          height: 15,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: scheme.primary,
-                          ),
-                        )
-                      : const Icon(Icons.manage_search_rounded, size: 20),
-                ),
-                if (widget.onClose != null)
-                  IconButton(
-                    tooltip: '关闭文档库',
-                    onPressed: widget.onClose,
-                    icon: const Icon(Icons.close_rounded, size: 19),
-                  ),
-              ],
+                  ],
+                );
+              },
             ),
           ),
+          if (_vaults.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 2, 12, 0),
+              child: Container(
+                height: 36,
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                decoration: BoxDecoration(
+                  color: scheme.surfaceContainerHighest.withValues(alpha: 0.45),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.folder_outlined,
+                      size: 16,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: DropdownButtonHideUnderline(
+                        child: DropdownButton<String>(
+                          isExpanded: true,
+                          isDense: true,
+                          value: _vaultId ?? '',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: scheme.onSurface,
+                          ),
+                          items: [
+                            const DropdownMenuItem(
+                              value: '',
+                              child: Text('全部仓库'),
+                            ),
+                            for (final vault in _vaults)
+                              DropdownMenuItem(
+                                value: vault.vaultId,
+                                child: Text(
+                                  '${vault.label} · ${vault.docCount}',
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                          ],
+                          onChanged: _loading
+                              ? null
+                              : (value) {
+                                  setState(() {
+                                    _vaultInitialized = true;
+                                    _vaultId = (value == null || value.isEmpty)
+                                        ? null
+                                        : value;
+                                    _collapsedFolders.clear();
+                                  });
+                                  _load();
+                                },
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
             child: TextField(
@@ -382,34 +648,120 @@ class _LibraryPanelState extends State<LibraryPanel> {
       );
     }
 
+    final list = _treeMode && _vaultId != null
+        ? _buildTreeList(context, visible)
+        : ListView.separated(
+            padding: const EdgeInsets.fromLTRB(8, 8, 8, 10),
+            itemCount: visible.length,
+            separatorBuilder: (_, _) => const SizedBox(height: 2),
+            itemBuilder: (context, index) {
+              final doc = visible[index];
+              return _DocTile(
+                doc: doc,
+                selected: doc.docId == widget.selectedDocId,
+                onTap: () => widget.onOpenDoc(doc.docId),
+              );
+            },
+          );
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (_error != null && _docs.isNotEmpty)
           _InlineError(message: _error!, onRetry: () => _load()),
-        Expanded(
-          child: Scrollbar(
-            child: ListView.separated(
-              padding: const EdgeInsets.fromLTRB(8, 8, 8, 10),
-              itemCount: visible.length,
-              separatorBuilder: (_, _) => const SizedBox(height: 2),
-              itemBuilder: (context, index) {
-                final doc = visible[index];
-                return _DocTile(
-                  doc: doc,
-                  selected: doc.docId == widget.selectedDocId,
-                  onTap: () => widget.onOpenDoc(doc.docId),
-                );
-              },
-            ),
-          ),
-        ),
+        Expanded(child: Scrollbar(child: list)),
       ],
     );
   }
 
+  Widget _buildTreeList(BuildContext context, List<DocSummary> docs) {
+    final root = _buildFolderTree(docs);
+    final entries = <_TreeEntry>[];
+    void walk(_FolderNode node, int depth) {
+      final folders = node.folders.values.toList(growable: false)
+        ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+      for (final folder in folders) {
+        entries.add(_TreeEntry.folder(folder, depth));
+        if (!_collapsedFolders.contains(folder.path)) {
+          walk(folder, depth + 1);
+        }
+      }
+      final files = node.docs.toList(growable: false)
+        ..sort(
+          (a, b) =>
+              a.fileName.toLowerCase().compareTo(b.fileName.toLowerCase()),
+        );
+      for (final doc in files) {
+        entries.add(_TreeEntry.doc(doc, depth));
+      }
+    }
+
+    walk(root, 0);
+    return ListView.builder(
+      padding: const EdgeInsets.fromLTRB(8, 8, 8, 10),
+      itemCount: entries.length,
+      itemBuilder: (context, index) {
+        final entry = entries[index];
+        final folder = entry.folder;
+        if (folder != null) {
+          final collapsed = _collapsedFolders.contains(folder.path);
+          return Padding(
+            padding: EdgeInsets.only(left: entry.depth * 14.0, bottom: 2),
+            child: _FolderTile(
+              name: folder.name,
+              count: folder.count,
+              collapsed: collapsed,
+              onTap: () {
+                setState(() {
+                  if (!_collapsedFolders.add(folder.path)) {
+                    _collapsedFolders.remove(folder.path);
+                  }
+                });
+              },
+            ),
+          );
+        }
+        final doc = entry.doc!;
+        return Padding(
+          padding: EdgeInsets.only(left: entry.depth * 14.0, bottom: 2),
+          child: _DocTile(
+            doc: doc,
+            selected: doc.docId == widget.selectedDocId,
+            onTap: () => widget.onOpenDoc(doc.docId),
+            showPath: false,
+          ),
+        );
+      },
+    );
+  }
+
+  _FolderNode _buildFolderTree(List<DocSummary> docs) {
+    final root = _FolderNode(name: '', path: '');
+    for (final doc in docs) {
+      final normalized = doc.displayPath.replaceAll(RegExp(r'\\'), '/');
+      final parts = normalized
+          .split('/')
+          .where((part) => part.isNotEmpty)
+          .toList(growable: false);
+      var node = root;
+      var path = '';
+      for (var index = 0; index < parts.length - 1; index += 1) {
+        final name = parts[index];
+        path = path.isEmpty ? name : '$path/$name';
+        node = node.folders.putIfAbsent(
+          name,
+          () => _FolderNode(name: name, path: path),
+        );
+      }
+      node.docs.add(doc);
+    }
+    return root;
+  }
+
   Widget _buildFooter(ThemeData theme) {
     final scheme = theme.colorScheme;
+    final filtered = _query.trim().isNotEmpty;
+    final visible = _visibleDocs.length;
     return Container(
       decoration: BoxDecoration(
         border: Border(
@@ -419,17 +771,30 @@ class _LibraryPanelState extends State<LibraryPanel> {
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
       child: Row(
         children: [
-          Icon(Icons.folder_outlined, size: 14, color: scheme.onSurfaceVariant),
+          Icon(
+            filtered ? Icons.filter_list_rounded : Icons.folder_outlined,
+            size: 14,
+            color: scheme.onSurfaceVariant,
+          ),
           const SizedBox(width: 6),
           Text(
-            '共 ${_docs.length} 个文档',
+            filtered ? '匹配 $visible / ${_docs.length} 个文档' : '共 ${_docs.length} 个文档',
             style: theme.textTheme.bodySmall?.copyWith(
               color: scheme.onSurfaceVariant,
             ),
           ),
           const Spacer(),
+          Container(
+            width: 6,
+            height: 6,
+            margin: const EdgeInsets.only(right: 5),
+            decoration: BoxDecoration(
+              color: _loading ? scheme.primary : scheme.tertiary,
+              shape: BoxShape.circle,
+            ),
+          ),
           Text(
-            _loading ? '同步中…' : '已同步',
+            _loading ? '载入中…' : '已就绪',
             style: theme.textTheme.labelSmall?.copyWith(
               color: scheme.onSurfaceVariant.withValues(alpha: 0.8),
               fontWeight: FontWeight.w500,
@@ -437,6 +802,105 @@ class _LibraryPanelState extends State<LibraryPanel> {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _FolderNode {
+  _FolderNode({required this.name, required this.path});
+
+  final String name;
+  final String path;
+  final Map<String, _FolderNode> folders = <String, _FolderNode>{};
+  final List<DocSummary> docs = <DocSummary>[];
+
+  int get count {
+    var total = docs.length;
+    for (final folder in folders.values) {
+      total += folder.count;
+    }
+    return total;
+  }
+}
+
+class _TreeEntry {
+  const _TreeEntry._({this.folder, this.doc, required this.depth});
+
+  factory _TreeEntry.folder(_FolderNode folder, int depth) =>
+      _TreeEntry._(folder: folder, depth: depth);
+
+  factory _TreeEntry.doc(DocSummary doc, int depth) =>
+      _TreeEntry._(doc: doc, depth: depth);
+
+  final _FolderNode? folder;
+  final DocSummary? doc;
+  final int depth;
+}
+
+class _FolderTile extends StatelessWidget {
+  const _FolderTile({
+    required this.name,
+    required this.count,
+    required this.collapsed,
+    required this.onTap,
+  });
+
+  final String name;
+  final int count;
+  final bool collapsed;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(8),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 7),
+          child: Row(
+            children: [
+              AnimatedRotation(
+                turns: collapsed ? 0 : 0.25,
+                duration: const Duration(milliseconds: 120),
+                child: Icon(
+                  Icons.chevron_right_rounded,
+                  size: 17,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(width: 2),
+              Icon(
+                collapsed ? Icons.folder_outlined : Icons.folder_open_outlined,
+                size: 18,
+                color: scheme.primary.withValues(alpha: 0.85),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    fontWeight: FontWeight.w600,
+                    color: scheme.onSurface,
+                  ),
+                ),
+              ),
+              Text(
+                '$count',
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                  letterSpacing: 0,
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -483,11 +947,13 @@ class _DocTile extends StatelessWidget {
     required this.doc,
     required this.selected,
     required this.onTap,
+    this.showPath = true,
   });
 
   final DocSummary doc;
   final bool selected;
   final VoidCallback onTap;
+  final bool showPath;
 
   @override
   Widget build(BuildContext context) {
@@ -555,19 +1021,21 @@ class _DocTile extends StatelessWidget {
                           color: scheme.onSurface,
                         ),
                       ),
-                      const SizedBox(height: 2),
-                      Tooltip(
-                        message: doc.path,
-                        child: Text(
-                          doc.parentPath.isEmpty ? '根目录' : doc.parentPath,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: scheme.onSurfaceVariant,
-                            fontSize: 11,
+                      if (showPath) ...[
+                        const SizedBox(height: 2),
+                        Tooltip(
+                          message: doc.displayPath,
+                          child: Text(
+                            doc.parentPath.isEmpty ? '根目录' : doc.parentPath,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                              fontSize: 11,
+                            ),
                           ),
                         ),
-                      ),
+                      ],
                       const SizedBox(height: 5),
                       Row(
                         children: [
@@ -761,3 +1229,5 @@ class _InlineError extends StatelessWidget {
     );
   }
 }
+
+enum _LibraryAction { toggleView, refresh, scan, close }

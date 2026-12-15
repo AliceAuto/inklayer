@@ -7,7 +7,6 @@ The authoritative dependency sets are:
 
 - Rust: `Cargo.lock` and `client_flutter/rust/Cargo.lock` (if present)
 - Flutter/Dart: `client_flutter/pubspec.lock`
-- Tauri/Web: `client/package-lock.json` or `pnpm-lock.yaml`
 
 ## Main dependencies
 
@@ -21,8 +20,7 @@ The authoritative dependency sets are:
 | [pdfium](https://pdfium.googlesource.com/pdfium/) (optional runtime) | BSD-3-Clause (Chromium) | Page tiles and crops; not vendored |
 | [Flutter](https://flutter.dev) / Dart | BSD-3-Clause | Native client |
 | [flutter_rust_bridge](https://github.com/fzyzcjy/flutter_rust_bridge) | MIT | Dart ↔ Rust FFI |
-| [Tauri](https://tauri.app) | MIT or Apache-2.0 | Optional desktop shell |
-| [React](https://react.dev) | MIT | Web/Tauri fallback client |
+| [file_picker](https://github.com/vicajilau/flutter_file_picker) | MIT | Native PDF import dialog (Windows/Android) |
 | Noto Sans CJK (container image) | SIL Open Font License 1.1 | Text baking in the Docker image |
 
 ## Optional / runtime assets

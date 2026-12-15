@@ -14,14 +14,18 @@ import 'package:uuid/uuid.dart';
 import '../api/api_client.dart';
 import '../core/geometry/coord_transformer.dart';
 import '../core/geometry/gestures.dart';
+import '../core/geometry/selection_box.dart';
+import '../core/geometry/shape_assets.dart';
 import '../core/geometry/shape_recognizer.dart';
 import '../core/geometry/stroke_split.dart';
 import '../core/geometry/stroke_transform.dart';
+import '../core/geometry/text_transform.dart';
 import '../core/gestures/ink_predictor.dart';
 import '../core/gestures/prediction_tuner.dart';
 import '../core/model/ink.dart';
 import '../core/model/laser.dart';
 import '../core/model/pressure_curve.dart';
+import '../core/model/pressure_shaper.dart';
 import '../core/sync/wire.dart';
 import '../export/page_svg.dart';
 import '../models/doc.dart';
@@ -36,6 +40,9 @@ enum ViewerTool { pen, highlighter, marker, shape, laser, eraser, lasso }
 
 /// Whether the server has acknowledged the latest local edits with a bake.
 enum InkSaveState { saved, saving, error }
+
+/// Handles around the selection frame, in canonical corner order.
+enum _SelectionHandle { bottomLeft, bottomRight, topRight, topLeft, rotate }
 
 const double _palmWindowMs = 500;
 const double _palmContactPx = 60;
@@ -53,7 +60,7 @@ class BrushSettings {
     this.markerColor = 0x2563ebff,
     this.laserColor = 0xff3b30ff,
     this.pressureCurve = PressureCurve.linear,
-    this.pressureGain = 1.0,
+    this.pressureGain = 1.35,
   });
 
   double penWidth;
@@ -194,8 +201,9 @@ class ViewerController extends ChangeNotifier {
   final ValueChanged<Pt>? onTextRequest;
   final ValueChanged<TextAnnotation>? onTextEditRequest;
 
-  /// Tablets keep one finger for panning; only a pen/mouse draws.
-  final bool forceTouchPan;
+  /// Tablets keep one finger for panning; only a pen/mouse draws. Users can
+  /// turn this off from the viewer menu to draw with a finger as well.
+  bool forceTouchPan;
 
   /// Control request that caused this document to open, if any.
   String? controlRequestId;
@@ -220,6 +228,7 @@ class ViewerController extends ChangeNotifier {
 
   SyncStatus _status = SyncStatus.offline;
   String? _error;
+  String? _lastSyncError;
   ViewerTool _tool = ViewerTool.pen;
   double _zoom = 1;
   double _canvasWidth = 1;
@@ -233,17 +242,28 @@ class ViewerController extends ChangeNotifier {
   bool _penDetected = false;
   bool _penActive = false;
   int _lastPenAt = 0;
-  double? _pressureEma;
+  final PressureShaper _pressureShaper = PressureShaper();
   int _strokeStartMicros = 0;
   ActiveInk? _active;
   Pt? _eraserHover;
   final List<Pt> _lasso = <Pt>[];
   final Set<String> _selectedIds = <String>{};
+  final Set<String> _selectedTextIds = <String>{};
   bool _lassoSelecting = false;
   bool _movingSelection = false;
   Pt _moveStartCanonical = const Pt(0, 0);
   Pt _selectionOffset = const Pt(0, 0);
   List<Stroke> _movingStrokes = const <Stroke>[];
+  List<TextAnnotation> _movingTexts = const <TextAnnotation>[];
+  bool _resizingSelection = false;
+  bool _rotatingSelection = false;
+  double _selectionScale = 1;
+  double _selectionRotation = 0;
+  Pt _selectionScaleAnchor = const Pt(0, 0);
+  Pt _selectionScaleAxis = const Pt(1, 0);
+  double _selectionScaleStartProjection = 1;
+  Pt _selectionRotationCenter = const Pt(0, 0);
+  double _selectionRotationStartAngle = 0;
   final List<LaserTrail> _laserTrails = <LaserTrail>[];
   LaserTrail? _laserActive;
   Timer? _laserTimer;
@@ -258,6 +278,7 @@ class ViewerController extends ChangeNotifier {
   bool _textPlacement = false;
   bool _predictionEnabled = true;
   bool _nativeInkEnabled = false;
+  bool _fingerDrawEnabled = false;
   bool _predictionDebug = false;
   double _predictionGain = 1.0;
   double _predictionHorizonMs = 8.0;
@@ -299,6 +320,23 @@ class ViewerController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Toggle one-finger panning on tablets. Pen/mouse input is unaffected.
+  void setForceTouchPan(bool value) {
+    if (forceTouchPan == value) return;
+    forceTouchPan = value;
+    notifyListeners();
+  }
+
+  bool get fingerDrawEnabled => _fingerDrawEnabled;
+
+  /// When enabled, a finger keeps drawing even after a pen was used. Palm
+  /// rejection still applies while the pen is down or just lifted.
+  void setFingerDrawEnabled(bool value) {
+    if (_fingerDrawEnabled == value) return;
+    _fingerDrawEnabled = value;
+    notifyListeners();
+  }
+
   bool get textPlacement => _textPlacement;
 
   void toggleTextPlacement() {
@@ -321,18 +359,22 @@ class ViewerController extends ChangeNotifier {
   }
 
   void setPressureGain(double gain) {
-    final clamped = gain.clamp(0.5, 2.0).toDouble();
+    final clamped = gain.clamp(pressureGainMin, pressureGainMax).toDouble();
     if (brushes.pressureGain == clamped) return;
     brushes.pressureGain = clamped;
     notifyListeners();
   }
 
-  double _shapePressure(double pressure) {
-    final gained = (0.5 + (pressure - 0.5) * brushes.pressureGain)
-        .clamp(0.0, 1.0)
-        .toDouble();
-    return brushes.pressureCurve.apply(gained);
-  }
+  /// Gain and curve for pressure that is already temporally filtered.
+  ///
+  /// The native overlays filter their own samples (they have to draw them
+  /// immediately) and send the filtered raw value, so this path must not
+  /// filter again — shaping has to happen exactly once.
+  double _shapePressure(double pressure) => shapePressure(
+    pressure,
+    gain: brushes.pressureGain,
+    curve: brushes.pressureCurve,
+  );
 
   bool get predictionDebug => _predictionDebug;
 
@@ -465,9 +507,25 @@ class ViewerController extends ChangeNotifier {
 
   List<Pt> get lassoPoints => List<Pt>.unmodifiable(_lasso);
   Set<String> get selectedIds => Set<String>.unmodifiable(_selectedIds);
-  bool get hasSelection => _selectedIds.isNotEmpty;
+  Set<String> get selectedTextIds => Set<String>.unmodifiable(_selectedTextIds);
+  int get selectionCount => _selectedIds.length + _selectedTextIds.length;
+  bool get hasSelection => selectionCount > 0;
   bool get movingSelection => _movingSelection;
+  bool get resizingSelection => _resizingSelection;
+  bool get rotatingSelection => _rotatingSelection;
+  bool get transformingSelection =>
+      _movingSelection || _resizingSelection || _rotatingSelection;
   Pt get selectionOffset => _selectionOffset;
+
+  SelectionPreview get selectionPreview => SelectionPreview(
+    offset: _movingSelection ? _selectionOffset : const Pt(0, 0),
+    scale: _resizingSelection ? _selectionScale : 1,
+    rotation: _rotatingSelection ? _selectionRotation : 0,
+    scaleAnchor: _selectionScaleAnchor,
+    rotationCenter: _selectionRotationCenter,
+  );
+
+  SelectionBox? get selectionBox => _computeSelectionBox();
 
   List<LaserTrail> get laserTrails => <LaserTrail>[
     ..._laserTrails,
@@ -475,47 +533,114 @@ class ViewerController extends ChangeNotifier {
   ];
 
   void clearSelection() {
-    if (_selectedIds.isEmpty && _lasso.isEmpty) return;
+    if (_selectedIds.isEmpty && _selectedTextIds.isEmpty && _lasso.isEmpty) {
+      return;
+    }
     _selectedIds.clear();
+    _selectedTextIds.clear();
     _lasso.clear();
     _lassoSelecting = false;
     _resetSelectionMove();
     notifyListeners();
   }
 
+  /// Markdown image + `vesselpdf://` deep link for the current selection.
+  ///
+  /// Mirrors the web client's “复制双链” action so pasted notes open the same
+  /// page and region.
+  String? selectionLinkMarkdown() {
+    if (!hasSelection) return null;
+    var minX = double.infinity;
+    var minY = double.infinity;
+    var maxX = double.negativeInfinity;
+    var maxY = double.negativeInfinity;
+    for (final stroke in ink.strokes) {
+      if (!_selectedIds.contains(stroke.id) || stroke.bbox.length != 4) {
+        continue;
+      }
+      minX = math.min(minX, stroke.bbox[0]);
+      minY = math.min(minY, stroke.bbox[1]);
+      maxX = math.max(maxX, stroke.bbox[2]);
+      maxY = math.max(maxY, stroke.bbox[3]);
+    }
+    for (final text in ink.texts) {
+      if (!_selectedTextIds.contains(text.id)) continue;
+      final box = textBBox(text);
+      minX = math.min(minX, box[0]);
+      minY = math.min(minY, box[1]);
+      maxX = math.max(maxX, box[2]);
+      maxY = math.max(maxY, box[3]);
+    }
+    if (!minX.isFinite || !minY.isFinite) return null;
+    const pad = 6.0;
+    final rect = <double>[
+      minX - pad,
+      minY - pad,
+      maxX - minX + pad * 2,
+      maxY - minY + pad * 2,
+    ].map((value) => value.toStringAsFixed(2)).join(',');
+    final ids = _selectedIds.join(',');
+    final base = serverUrl.replaceFirst(RegExp(r'/+$'), '');
+    final image = '$base/api/v1/docs/$docId/crop?page=$pageIndex&rect=$rect';
+    final deepLink =
+        'vesselpdf://open?doc=$docId&page=$pageIndex&rect=$rect&strokes=$ids';
+    return '[![手写批注 P.$pageIndex]($image)]($deepLink)';
+  }
+
   void deleteSelection() {
-    if (readOnly || _selectedIds.isEmpty) return;
+    if (readOnly || !hasSelection) return;
     final store = _store;
     if (store == null) return;
-    final ids = _selectedIds.toList(growable: false);
+    final ids = <String>[..._selectedIds, ..._selectedTextIds];
     _resetSelectionMove();
     try {
       final update = store.deleteIds(ids: ids);
       _sync?.sendLocalUpdate(update);
       _undoStack.add(UndoEntry(deleted: ids));
       _selectedIds.clear();
+      _selectedTextIds.clear();
       _lasso.clear();
       unawaited(_refreshSnapshot());
       _schedulePersist();
     } catch (error) {
-      _error = '删除选中笔迹失败：$error';
+      _error = '删除选中对象失败：$error';
     }
     notifyListeners();
   }
 
   /// Duplicate the current selection with a small offset (Ctrl+D).
   void duplicateSelection() {
-    if (readOnly || _selectedIds.isEmpty) return;
+    if (readOnly || !hasSelection) return;
     final store = _store;
     if (store == null) return;
     final originals = <Stroke>[
       for (final stroke in ink.strokes)
         if (_selectedIds.contains(stroke.id)) stroke,
     ];
-    if (originals.isEmpty) return;
+    final textOriginals = <TextAnnotation>[
+      for (final text in ink.texts)
+        if (_selectedTextIds.contains(text.id)) text,
+    ];
+    if (originals.isEmpty && textOriginals.isEmpty) return;
     final copies = <Stroke>[
       for (final stroke in originals)
         translateStroke(stroke: stroke, id: const Uuid().v7(), dx: 12, dy: -12),
+    ];
+    final textCopies = <TextAnnotation>[
+      for (final text in textOriginals)
+        TextAnnotation(
+          id: const Uuid().v7(),
+          page: text.page,
+          x: text.x + 12,
+          y: text.y - 12,
+          width: text.width,
+          fontSize: text.fontSize,
+          color: text.color,
+          text: text.text,
+          created: text.created,
+          author: text.author,
+          rotation: text.rotation,
+        ),
     ];
     try {
       for (final stroke in copies) {
@@ -534,36 +659,142 @@ class ViewerController extends ChangeNotifier {
         );
         _sync?.sendLocalUpdate(update);
       }
+      for (final text in textCopies) {
+        final update = store.insertText(text: _textView(text));
+        _sync?.sendLocalUpdate(update);
+      }
       _undoStack.add(
-        UndoEntry(added: <String>[for (final stroke in copies) stroke.id]),
+        UndoEntry(
+          added: <String>[
+            for (final stroke in copies) stroke.id,
+            for (final text in textCopies) text.id,
+          ],
+        ),
       );
       for (final stroke in copies) {
         ink.addStroke(stroke);
       }
+      for (final text in textCopies) {
+        ink.replaceText(text);
+      }
       _selectedIds
         ..clear()
         ..addAll(copies.map((stroke) => stroke.id));
+      _selectedTextIds
+        ..clear()
+        ..addAll(textCopies.map((text) => text.id));
       _schedulePersist();
     } catch (error) {
-      _error = '复制选中笔迹失败：$error';
+      _error = '复制选中对象失败：$error';
+    }
+    notifyListeners();
+  }
+
+  /// Insert a preset shape at the centre of the visible page area as a normal
+  /// pen stroke, then select it so it can be moved/scaled/rotated immediately.
+  void insertShapeAsset(ShapeAssetKind kind) {
+    if (readOnly) return;
+    final store = _store;
+    if (store == null) return;
+    final scale = transformer.scale <= 0 ? 1.0 : transformer.scale;
+    final size = (110.0 / scale).clamp(24.0, 180.0).toDouble();
+    final height = switch (kind) {
+      ShapeAssetKind.rectangle || ShapeAssetKind.ellipse => size * 0.7,
+      _ => size,
+    };
+    final screenCenter = Pt(_canvasWidth / 2, _canvasHeight / 2);
+    final canonical = transformer.screenToCanonical(
+      screenCenter.x,
+      screenCenter.y,
+    );
+    final crop = transformer.page.crop;
+    final marginX = size / 2 + 6 / scale;
+    final marginY = height / 2 + 6 / scale;
+    double clampAxis(double value, double low, double high, double fallback) {
+      if (low > high) return fallback;
+      return value.clamp(low, high).toDouble();
+    }
+
+    final cx = clampAxis(
+      canonical.x,
+      crop[0] + marginX,
+      crop[2] - marginX,
+      (crop[0] + crop[2]) / 2,
+    );
+    final cy = clampAxis(
+      canonical.y,
+      crop[1] + marginY,
+      crop[3] - marginY,
+      (crop[1] + crop[3]) / 2,
+    );
+    final points = shapeAssetPoints(
+      kind,
+      centerX: cx,
+      centerY: cy,
+      width: size,
+      height: height,
+    );
+    if (points.isEmpty) return;
+    final width = brushes.widthFor(ViewerTool.shape);
+    final color = brushes.colorFor(ViewerTool.shape);
+    final stroke = Stroke(
+      id: const Uuid().v7(),
+      page: _pageIndex,
+      tool: Tool.pen,
+      color: color,
+      width: width,
+      points: points,
+      bbox: bboxOf(points, width),
+      created: DateTime.now().millisecondsSinceEpoch,
+      author: author,
+    );
+    try {
+      final update = store.insertStroke(
+        stroke: StrokeView(
+          id: stroke.id,
+          page: stroke.page,
+          tool: stroke.tool.code,
+          color: stroke.color,
+          width: stroke.width,
+          points: encodePoints(stroke.points),
+          bbox: Float32List.fromList(stroke.bbox),
+          created: stroke.created,
+          author: stroke.author,
+        ),
+      );
+      _sync?.sendLocalUpdate(update);
+      ink.addStroke(stroke);
+      _undoStack.add(UndoEntry(added: <String>[stroke.id]));
+      if (_tool != ViewerTool.lasso) setTool(ViewerTool.lasso);
+      _selectedIds
+        ..clear()
+        ..add(stroke.id);
+      _selectedTextIds.clear();
+      _lasso.clear();
+      _lassoSelecting = false;
+      _schedulePersist();
+    } catch (error) {
+      _error = '插入图形失败：$error';
     }
     notifyListeners();
   }
 
   /// Scale the current selection around its combined bbox center.
   void scaleSelection(double factor) {
-    if (readOnly || _selectedIds.isEmpty || !factor.isFinite) return;
+    if (readOnly || !hasSelection || !factor.isFinite) return;
     if (factor <= 0) return;
     final center = _selectionCenter();
     if (center == null) return;
     _applySelectionTransform(
-      (stroke, id) => scaleStroke(
+      buildStroke: (stroke, id) => scaleStroke(
         stroke: stroke,
         id: id,
         factor: factor,
         centerX: center.x,
         centerY: center.y,
       ),
+      buildText: (text) =>
+          scaleText(text, factor: factor, centerX: center.x, centerY: center.y),
     );
   }
 
@@ -571,13 +802,19 @@ class ViewerController extends ChangeNotifier {
   /// radians are counter-clockwise in canonical/PDF space; the UI passes a
   /// negative angle for a clockwise turn.
   void rotateSelection(double radians) {
-    if (readOnly || _selectedIds.isEmpty || !radians.isFinite) return;
+    if (readOnly || !hasSelection || !radians.isFinite) return;
     final center = _selectionCenter();
     if (center == null) return;
     _applySelectionTransform(
-      (stroke, id) => rotateStroke(
+      buildStroke: (stroke, id) => rotateStroke(
         stroke: stroke,
         id: id,
+        radians: radians,
+        centerX: center.x,
+        centerY: center.y,
+      ),
+      buildText: (text) => rotateText(
+        text,
         radians: radians,
         centerX: center.x,
         centerY: center.y,
@@ -587,9 +824,9 @@ class ViewerController extends ChangeNotifier {
 
   /// Recolor the current selection while keeping its geometry.
   void recolorSelection(int color) {
-    if (readOnly || _selectedIds.isEmpty) return;
+    if (readOnly || !hasSelection) return;
     _applySelectionTransform(
-      (stroke, id) => Stroke(
+      buildStroke: (stroke, id) => Stroke(
         id: id,
         page: stroke.page,
         tool: stroke.tool,
@@ -600,10 +837,11 @@ class ViewerController extends ChangeNotifier {
         created: stroke.created,
         author: stroke.author,
       ),
+      buildText: (text) => text.copyWith(color: color),
     );
   }
 
-  Pt? _selectionCenter() {
+  SelectionBox? _computeSelectionBox() {
     var minX = double.infinity;
     var minY = double.infinity;
     var maxX = double.negativeInfinity;
@@ -617,29 +855,54 @@ class ViewerController extends ChangeNotifier {
       maxX = math.max(maxX, stroke.bbox[2]);
       maxY = math.max(maxY, stroke.bbox[3]);
     }
+    for (final text in ink.texts) {
+      if (!_selectedTextIds.contains(text.id)) continue;
+      final box = textBBox(text);
+      minX = math.min(minX, box[0]);
+      minY = math.min(minY, box[1]);
+      maxX = math.max(maxX, box[2]);
+      maxY = math.max(maxY, box[3]);
+    }
     if (!minX.isFinite || !minY.isFinite) return null;
-    return Pt((minX + maxX) / 2, (minY + maxY) / 2);
+    return SelectionBox(minX: minX, minY: minY, maxX: maxX, maxY: maxY);
   }
 
-  void _applySelectionTransform(
-    Stroke Function(Stroke stroke, String id) build,
-  ) {
+  Pt? _selectionCenter() => _computeSelectionBox()?.center;
+
+  void _applySelectionTransform({
+    Stroke Function(Stroke stroke, String id)? buildStroke,
+    TextAnnotation Function(TextAnnotation text)? buildText,
+  }) {
     final store = _store;
     if (store == null) return;
-    final originals = <Stroke>[
+    final strokeOriginals = <Stroke>[
       for (final stroke in ink.strokes)
         if (_selectedIds.contains(stroke.id)) stroke,
     ];
-    if (originals.isEmpty) return;
-    final transformed = <Stroke>[
-      for (final stroke in originals) build(stroke, const Uuid().v7()),
+    final textOriginals = <TextAnnotation>[
+      for (final text in ink.texts)
+        if (_selectedTextIds.contains(text.id)) text,
+    ];
+    if (strokeOriginals.isEmpty && textOriginals.isEmpty) return;
+    final transformedStrokes = <Stroke>[
+      if (buildStroke != null)
+        for (final stroke in strokeOriginals)
+          buildStroke(stroke, const Uuid().v7()),
+    ];
+    final transformedTexts = <TextAnnotation>[
+      if (buildText != null)
+        for (final text in textOriginals) buildText(text),
     ];
     _resetSelectionMove();
     try {
-      final originalIds = <String>[for (final stroke in originals) stroke.id];
-      final update = store.deleteIds(ids: originalIds);
-      _sync?.sendLocalUpdate(update);
-      for (final stroke in transformed) {
+      final originalStrokeIds = <String>[
+        for (final stroke in strokeOriginals) stroke.id,
+      ];
+      if (originalStrokeIds.isNotEmpty) {
+        final update = store.deleteIds(ids: originalStrokeIds);
+        _sync?.sendLocalUpdate(update);
+      }
+      for (final stroke in transformedStrokes) {
         final insert = store.insertStroke(
           stroke: StrokeView(
             id: stroke.id,
@@ -655,32 +918,52 @@ class ViewerController extends ChangeNotifier {
         );
         _sync?.sendLocalUpdate(insert);
       }
+      for (final text in transformedTexts) {
+        final insert = store.insertText(text: _textView(text));
+        _sync?.sendLocalUpdate(insert);
+      }
       _undoStack.add(
         UndoEntry(
-          added: <String>[for (final stroke in transformed) stroke.id],
-          deleted: originalIds,
+          added: <String>[for (final stroke in transformedStrokes) stroke.id],
+          deleted: originalStrokeIds,
+          texts: textOriginals,
         ),
       );
-      ink.removeIds(originalIds.toSet());
-      for (final stroke in transformed) {
+      if (originalStrokeIds.isNotEmpty) {
+        ink.removeIds(originalStrokeIds.toSet());
+      }
+      for (final stroke in transformedStrokes) {
         ink.addStroke(stroke);
+      }
+      for (final text in transformedTexts) {
+        ink.replaceText(text);
       }
       _selectedIds
         ..clear()
-        ..addAll(transformed.map((stroke) => stroke.id));
+        ..addAll(transformedStrokes.map((stroke) => stroke.id));
+      _selectedTextIds.retainWhere(
+        (id) => transformedTexts.any((text) => text.id == id),
+      );
       _schedulePersist();
     } catch (error) {
-      _error = '变换选中笔迹失败：$error';
+      _error = '变换选中对象失败：$error';
     }
     notifyListeners();
   }
 
   void _resetSelectionMove() {
     final wasHidden = ink.hiddenIds.isNotEmpty;
+    final textsHidden = ink.hiddenTextIds.isNotEmpty;
     _movingSelection = false;
+    _resizingSelection = false;
+    _rotatingSelection = false;
     _selectionOffset = const Pt(0, 0);
+    _selectionScale = 1;
+    _selectionRotation = 0;
     _movingStrokes = const <Stroke>[];
+    _movingTexts = const <TextAnnotation>[];
     if (wasHidden) ink.setHiddenStrokeIds(const <String>{});
+    if (textsHidden) ink.setHiddenTextIds(const <String>{});
   }
 
   TilePageInfo get tilePage {
@@ -740,6 +1023,14 @@ class ViewerController extends ChangeNotifier {
       callbacks: SyncCallbacks(
         onStatus: (status) {
           _status = status;
+          // A transient reconnect error should disappear once the session is
+          // live again; unrelated save errors keep their own message.
+          if (status == SyncStatus.live &&
+              _error != null &&
+              _error == _lastSyncError) {
+            _error = null;
+            _lastSyncError = null;
+          }
           notifyListeners();
         },
         onWelcome: (info) {
@@ -754,6 +1045,7 @@ class ViewerController extends ChangeNotifier {
         onLiveStroke: _onRemoteLive,
         onDocEvent: _onDocEvent,
         onError: (message) {
+          _lastSyncError = message;
           _error = message;
           notifyListeners();
         },
@@ -922,6 +1214,7 @@ class ViewerController extends ChangeNotifier {
     _predictor.clear();
     _lasso.clear();
     _selectedIds.clear();
+    _selectedTextIds.clear();
     _lassoSelecting = false;
     _resetSelectionMove();
     _clearLaser();
@@ -953,6 +1246,7 @@ class ViewerController extends ChangeNotifier {
     if (tool != ViewerTool.lasso) {
       _lasso.clear();
       _selectedIds.clear();
+      _selectedTextIds.clear();
       _lassoSelecting = false;
       _resetSelectionMove();
     }
@@ -963,14 +1257,7 @@ class ViewerController extends ChangeNotifier {
 
   TextAnnotation? _hitTextAt(Pt point) {
     for (final text in ink.texts.reversed) {
-      final lines = text.text.split('\n').length;
-      final height = text.fontSize * 1.35 * lines;
-      if (point.x >= text.x - 4 &&
-          point.x <= text.x + text.width + 4 &&
-          point.y >= text.y - height - 4 &&
-          point.y <= text.y + 4) {
-        return text;
-      }
+      if (textContains(text, point, padding: 4)) return text;
     }
     return null;
   }
@@ -995,6 +1282,7 @@ class ViewerController extends ChangeNotifier {
       text: value,
       created: existing.created,
       author: existing.author,
+      rotation: existing.rotation,
     );
     try {
       final update = store.insertText(text: record);
@@ -1031,6 +1319,7 @@ class ViewerController extends ChangeNotifier {
       text: value,
       created: DateTime.now().millisecondsSinceEpoch,
       author: author,
+      rotation: 0,
     );
     try {
       final update = store.insertText(text: record);
@@ -1071,6 +1360,7 @@ class ViewerController extends ChangeNotifier {
             text: text.text,
             created: text.created,
             author: text.author,
+            rotation: text.rotation,
           ),
         );
         _sync?.sendLocalUpdate(update);
@@ -1119,8 +1409,47 @@ class ViewerController extends ChangeNotifier {
         _beginMousePan(event.pointer, point);
         return;
       }
-      if (isPen || isMouse) {
-        if (_selectedIds.isNotEmpty && _hitSelection(point)) {
+      if (isTouch) {
+        // A second finger during a selection drag means pan/pinch; drop the
+        // in-progress lasso or move so the gesture does not fight the viewport.
+        if (_lassoSelecting || transformingSelection) {
+          _lassoSelecting = false;
+          _lasso.clear();
+          _resetSelectionMove();
+          _pointerId = null;
+          notifyListeners();
+        }
+        if (_penActive) {
+          if (now - _lastPenAt < 1500) return;
+          _penActive = false;
+        }
+        if ((_penActive || now - _lastPenAt < _palmWindowMs) &&
+            event.radiusMajor * 2 > _palmContactPx) {
+          return;
+        }
+        _touchPoints[event.pointer] = point;
+        if (_touchPoints.length >= 2) {
+          _beginPinch();
+          return;
+        }
+        // Tablets, or a device where a pen was just seen, reserve one-finger
+        // touch for panning. Phones can lasso with a finger.
+        if (forceTouchPan ||
+            (!_fingerDrawEnabled &&
+                (_penDetected || now - _lastPenAt < _palmWindowMs))) {
+          _beginPan(point);
+          return;
+        }
+      }
+      if (isPen || isMouse || isTouch) {
+        if (hasSelection) {
+          final handle = _selectionHandleAt(point);
+          if (handle != null) {
+            _beginSelectionHandleDrag(event.pointer, point, handle);
+            return;
+          }
+        }
+        if (hasSelection && _hitSelection(point)) {
           _beginSelectionMove(event.pointer, point);
           return;
         }
@@ -1131,6 +1460,7 @@ class ViewerController extends ChangeNotifier {
           ..clear()
           ..add(point);
         _selectedIds.clear();
+        _selectedTextIds.clear();
         notifyListeners();
       }
       return;
@@ -1179,7 +1509,9 @@ class ViewerController extends ChangeNotifier {
         _beginPinch();
         return;
       }
-      if (forceTouchPan || _penDetected || now - _lastPenAt < _palmWindowMs) {
+      if (forceTouchPan ||
+          (!_fingerDrawEnabled &&
+              (_penDetected || now - _lastPenAt < _palmWindowMs))) {
         _beginPan(point);
         return;
       }
@@ -1210,6 +1542,35 @@ class ViewerController extends ChangeNotifier {
   void onPointerMove(PointerMoveEvent event) {
     final local = event.localPosition;
     final point = Pt(local.dx, local.dy);
+    if (_resizingSelection && _pointerId == event.pointer) {
+      final canonical = transformer.screenToCanonical(point.x, point.y);
+      if (!canonical.x.isFinite || !canonical.y.isFinite) return;
+      final projection =
+          (canonical.x - _selectionScaleAnchor.x) * _selectionScaleAxis.x +
+          (canonical.y - _selectionScaleAnchor.y) * _selectionScaleAxis.y;
+      final factor = (projection / _selectionScaleStartProjection)
+          .clamp(0.1, 10.0)
+          .toDouble();
+      if (factor != _selectionScale) {
+        _selectionScale = factor;
+        notifyListeners();
+      }
+      return;
+    }
+    if (_rotatingSelection && _pointerId == event.pointer) {
+      final canonical = transformer.screenToCanonical(point.x, point.y);
+      if (!canonical.x.isFinite || !canonical.y.isFinite) return;
+      final angle = math.atan2(
+        canonical.y - _selectionRotationCenter.y,
+        canonical.x - _selectionRotationCenter.x,
+      );
+      final delta = normalizeRadians(angle - _selectionRotationStartAngle);
+      if (delta != _selectionRotation) {
+        _selectionRotation = delta;
+        notifyListeners();
+      }
+      return;
+    }
     if (_movingSelection && _pointerId == event.pointer) {
       final canonical = transformer.screenToCanonical(point.x, point.y);
       if (!canonical.x.isFinite || !canonical.y.isFinite) return;
@@ -1311,12 +1672,26 @@ class ViewerController extends ChangeNotifier {
       _penActive = false;
       _lastPenAt = DateTime.now().millisecondsSinceEpoch;
     }
+    if (_resizingSelection && _pointerId == event.pointer) {
+      _touchPoints.remove(event.pointer);
+      _finishSelectionResize();
+      _pointerId = null;
+      return;
+    }
+    if (_rotatingSelection && _pointerId == event.pointer) {
+      _touchPoints.remove(event.pointer);
+      _finishSelectionRotate();
+      _pointerId = null;
+      return;
+    }
     if (_movingSelection && _pointerId == event.pointer) {
+      _touchPoints.remove(event.pointer);
       _finishSelectionMove();
       _pointerId = null;
       return;
     }
     if (_lassoSelecting && _pointerId == event.pointer) {
+      _touchPoints.remove(event.pointer);
       _finishLasso();
       _pointerId = null;
       return;
@@ -1364,7 +1739,7 @@ class ViewerController extends ChangeNotifier {
 
   void onPointerCancel(PointerCancelEvent event) {
     _eraserHover = null;
-    if (_movingSelection && _pointerId == event.pointer) {
+    if (transformingSelection && _pointerId == event.pointer) {
       _resetSelectionMove();
       _pointerId = null;
     }
@@ -1464,6 +1839,7 @@ class ViewerController extends ChangeNotifier {
     if (_lasso.length < 3) {
       _lasso.clear();
       _selectedIds.clear();
+      _selectedTextIds.clear();
       notifyListeners();
       return;
     }
@@ -1482,14 +1858,185 @@ class ViewerController extends ChangeNotifier {
         }
       }
     }
+    final selectedTexts = <String>{};
+    for (final text in ink.texts) {
+      for (final corner in textCorners(text)) {
+        final screen = transformer.canonicalToScreen(corner.x, corner.y);
+        if (path.contains(ui.Offset(screen.x, screen.y))) {
+          selectedTexts.add(text.id);
+          break;
+        }
+      }
+    }
     _selectedIds
       ..clear()
       ..addAll(selected);
+    _selectedTextIds
+      ..clear()
+      ..addAll(selectedTexts);
     _lasso.clear();
     notifyListeners();
   }
 
-  /// True when [screen] is close enough to a selected stroke to start a drag.
+  Pt _handleCorner(SelectionBox box, _SelectionHandle handle) {
+    return switch (handle) {
+      _SelectionHandle.bottomLeft => Pt(box.minX, box.minY),
+      _SelectionHandle.bottomRight => Pt(box.maxX, box.minY),
+      _SelectionHandle.topRight => Pt(box.maxX, box.maxY),
+      _SelectionHandle.topLeft => Pt(box.minX, box.maxY),
+      _SelectionHandle.rotate => box.center,
+    };
+  }
+
+  Pt _oppositeCorner(SelectionBox box, _SelectionHandle handle) {
+    return switch (handle) {
+      _SelectionHandle.bottomLeft => Pt(box.maxX, box.maxY),
+      _SelectionHandle.bottomRight => Pt(box.minX, box.maxY),
+      _SelectionHandle.topRight => Pt(box.minX, box.minY),
+      _SelectionHandle.topLeft => Pt(box.maxX, box.minY),
+      _SelectionHandle.rotate => box.center,
+    };
+  }
+
+  List<Pt> _selectionScreenCorners(SelectionBox box) => <Pt>[
+    transformer.canonicalToScreen(box.minX, box.minY),
+    transformer.canonicalToScreen(box.maxX, box.minY),
+    transformer.canonicalToScreen(box.maxX, box.maxY),
+    transformer.canonicalToScreen(box.minX, box.maxY),
+  ];
+
+  /// Screen position of the rotation handle: outward from the centre of the
+  /// canonical top edge, so it follows page rotation and viewport scaling.
+  Pt _rotationHandleScreen(SelectionBox box, List<Pt> corners) {
+    final topMid = Pt(
+      (corners[3].x + corners[2].x) / 2,
+      (corners[3].y + corners[2].y) / 2,
+    );
+    final center = transformer.canonicalToScreen(box.center.x, box.center.y);
+    final dx = topMid.x - center.x;
+    final dy = topMid.y - center.y;
+    final length = math.sqrt(dx * dx + dy * dy);
+    if (length < 1e-6) return Pt(topMid.x, topMid.y - 28);
+    return Pt(topMid.x + dx / length * 28, topMid.y + dy / length * 28);
+  }
+
+  double _screenDistance(Pt a, Pt b) {
+    final dx = a.x - b.x;
+    final dy = a.y - b.y;
+    return math.sqrt(dx * dx + dy * dy);
+  }
+
+  _SelectionHandle? _selectionHandleAt(Pt screen) {
+    final box = _computeSelectionBox();
+    if (box == null) return null;
+    final corners = _selectionScreenCorners(box);
+    const hitRadius = 18.0;
+    for (var index = 0; index < corners.length; index += 1) {
+      if (_screenDistance(screen, corners[index]) <= hitRadius) {
+        return _SelectionHandle.values[index];
+      }
+    }
+    final rotate = _rotationHandleScreen(box, corners);
+    if (_screenDistance(screen, rotate) <= hitRadius + 2) {
+      return _SelectionHandle.rotate;
+    }
+    return null;
+  }
+
+  void _beginSelectionHandleDrag(
+    int pointer,
+    Pt screen,
+    _SelectionHandle handle,
+  ) {
+    final box = _computeSelectionBox();
+    if (box == null) return;
+    final canonical = transformer.screenToCanonical(screen.x, screen.y);
+    if (!canonical.x.isFinite || !canonical.y.isFinite) return;
+    _resetSelectionMove();
+    _lassoSelecting = false;
+    _lasso.clear();
+    _pointerId = pointer;
+    if (handle == _SelectionHandle.rotate) {
+      _rotatingSelection = true;
+      _selectionRotationCenter = box.center;
+      _selectionRotationStartAngle = math.atan2(
+        canonical.y - _selectionRotationCenter.y,
+        canonical.x - _selectionRotationCenter.x,
+      );
+      _selectionRotation = 0;
+    } else {
+      _resizingSelection = true;
+      final grabbed = _handleCorner(box, handle);
+      final anchor = _oppositeCorner(box, handle);
+      final dx = grabbed.x - anchor.x;
+      final dy = grabbed.y - anchor.y;
+      final length = math.sqrt(dx * dx + dy * dy);
+      _selectionScaleAnchor = anchor;
+      _selectionScaleAxis = length < 1e-9
+          ? const Pt(1, 0)
+          : Pt(dx / length, dy / length);
+      final projection =
+          (canonical.x - anchor.x) * _selectionScaleAxis.x +
+          (canonical.y - anchor.y) * _selectionScaleAxis.y;
+      _selectionScaleStartProjection = math.max(1e-6, projection);
+      _selectionScale = 1;
+    }
+    if (_selectedIds.isNotEmpty) {
+      ink.setHiddenStrokeIds(Set<String>.of(_selectedIds));
+    }
+    if (_selectedTextIds.isNotEmpty) {
+      ink.setHiddenTextIds(Set<String>.of(_selectedTextIds));
+    }
+    notifyListeners();
+  }
+
+  void _finishSelectionResize() {
+    final factor = _selectionScale;
+    final anchor = _selectionScaleAnchor;
+    if ((factor - 1).abs() < 0.01) {
+      _resetSelectionMove();
+      notifyListeners();
+      return;
+    }
+    _applySelectionTransform(
+      buildStroke: (stroke, id) => scaleStroke(
+        stroke: stroke,
+        id: id,
+        factor: factor,
+        centerX: anchor.x,
+        centerY: anchor.y,
+      ),
+      buildText: (text) =>
+          scaleText(text, factor: factor, centerX: anchor.x, centerY: anchor.y),
+    );
+  }
+
+  void _finishSelectionRotate() {
+    final radians = _selectionRotation;
+    final center = _selectionRotationCenter;
+    if (radians.abs() < 0.01) {
+      _resetSelectionMove();
+      notifyListeners();
+      return;
+    }
+    _applySelectionTransform(
+      buildStroke: (stroke, id) => rotateStroke(
+        stroke: stroke,
+        id: id,
+        radians: radians,
+        centerX: center.x,
+        centerY: center.y,
+      ),
+      buildText: (text) => rotateText(
+        text,
+        radians: radians,
+        centerX: center.x,
+        centerY: center.y,
+      ),
+    );
+  }
+
+  /// True when [screen] is close enough to a selected object to start a drag.
   bool _hitSelection(Pt screen) {
     final canonical = transformer.screenToCanonical(screen.x, screen.y);
     if (!canonical.x.isFinite || !canonical.y.isFinite) return false;
@@ -1504,6 +2051,10 @@ class ViewerController extends ChangeNotifier {
         if (dx * dx + dy * dy <= radiusSquared) return true;
       }
     }
+    for (final text in ink.texts) {
+      if (!_selectedTextIds.contains(text.id)) continue;
+      if (textContains(text, canonical, padding: tolerance)) return true;
+    }
     return false;
   }
 
@@ -1514,19 +2065,29 @@ class ViewerController extends ChangeNotifier {
       for (final stroke in ink.strokes)
         if (_selectedIds.contains(stroke.id)) stroke,
     ];
-    if (_movingStrokes.isEmpty) return;
+    _movingTexts = <TextAnnotation>[
+      for (final text in ink.texts)
+        if (_selectedTextIds.contains(text.id)) text,
+    ];
+    if (_movingStrokes.isEmpty && _movingTexts.isEmpty) return;
     _lassoSelecting = false;
     _lasso.clear();
     _movingSelection = true;
     _pointerId = pointer;
     _moveStartCanonical = canonical;
     _selectionOffset = const Pt(0, 0);
-    ink.setHiddenStrokeIds(Set<String>.of(_selectedIds));
+    if (_selectedIds.isNotEmpty) {
+      ink.setHiddenStrokeIds(Set<String>.of(_selectedIds));
+    }
+    if (_selectedTextIds.isNotEmpty) {
+      ink.setHiddenTextIds(Set<String>.of(_selectedTextIds));
+    }
     notifyListeners();
   }
 
   void _finishSelectionMove() {
     final originals = _movingStrokes;
+    final textOriginals = _movingTexts;
     final offset = _selectionOffset;
     final store = _store;
     final moved = <Stroke>[
@@ -1538,21 +2099,31 @@ class ViewerController extends ChangeNotifier {
           dy: offset.y,
         ),
     ];
+    final movedTexts = <TextAnnotation>[
+      for (final text in textOriginals)
+        translateText(text, dx: offset.x, dy: offset.y),
+    ];
     final originalsHidden = ink.hiddenIds.isNotEmpty;
+    final textsHidden = ink.hiddenTextIds.isNotEmpty;
     _movingSelection = false;
     _selectionOffset = const Pt(0, 0);
     _movingStrokes = const <Stroke>[];
-    if (originals.isEmpty ||
-        offset.x.abs() < 0.01 && offset.y.abs() < 0.01 ||
+    _movingTexts = const <TextAnnotation>[];
+    final tooSmall = offset.x.abs() < 0.01 && offset.y.abs() < 0.01;
+    if (originals.isEmpty && textOriginals.isEmpty ||
+        tooSmall ||
         store == null) {
       if (originalsHidden) ink.setHiddenStrokeIds(const <String>{});
+      if (textsHidden) ink.setHiddenTextIds(const <String>{});
       notifyListeners();
       return;
     }
     try {
       final originalIds = <String>[for (final stroke in originals) stroke.id];
-      final update = store.deleteIds(ids: originalIds);
-      _sync?.sendLocalUpdate(update);
+      if (originalIds.isNotEmpty) {
+        final update = store.deleteIds(ids: originalIds);
+        _sync?.sendLocalUpdate(update);
+      }
       for (final stroke in moved) {
         final insert = store.insertStroke(
           stroke: StrokeView(
@@ -1569,24 +2140,34 @@ class ViewerController extends ChangeNotifier {
         );
         _sync?.sendLocalUpdate(insert);
       }
+      for (final text in movedTexts) {
+        final insert = store.insertText(text: _textView(text));
+        _sync?.sendLocalUpdate(insert);
+      }
       _undoStack.add(
         UndoEntry(
           added: <String>[for (final stroke in moved) stroke.id],
           deleted: originalIds,
+          texts: textOriginals,
         ),
       );
       ink.setHiddenStrokeIds(const <String>{});
-      ink.removeIds(originalIds.toSet());
+      ink.setHiddenTextIds(const <String>{});
+      if (originalIds.isNotEmpty) ink.removeIds(originalIds.toSet());
       for (final stroke in moved) {
         ink.addStroke(stroke);
+      }
+      for (final text in movedTexts) {
+        ink.replaceText(text);
       }
       _selectedIds
         ..clear()
         ..addAll(moved.map((stroke) => stroke.id));
       _schedulePersist();
     } catch (error) {
-      _error = '移动选中笔迹失败：$error';
+      _error = '移动选中对象失败：$error';
       if (originalsHidden) ink.setHiddenStrokeIds(const <String>{});
+      if (textsHidden) ink.setHiddenTextIds(const <String>{});
     }
     notifyListeners();
   }
@@ -1691,9 +2272,10 @@ class ViewerController extends ChangeNotifier {
       color: brushes.colorFor(_tool),
       width: brushes.widthFor(_tool),
       startedAt: DateTime.now().millisecondsSinceEpoch,
+      smartShape: _tool == ViewerTool.shape,
     );
     _strokeStartMicros = event.timeStamp.inMicroseconds;
-    _pressureEma = null;
+    _pressureShaper.beginStroke();
     _predictor.clear();
     _predictionHorizonMs = _frameDurationMs();
     _strokeTimedSamples.clear();
@@ -1769,9 +2351,7 @@ class ViewerController extends ChangeNotifier {
     var pressure = 1.0;
     if (isPen) {
       final raw = event.pressure > 0 ? event.pressure : 0.35;
-      final previous = _pressureEma;
-      pressure = previous == null ? raw : previous * 0.6 + raw * 0.4;
-      _pressureEma = pressure;
+      pressure = _pressureShaper.filter(raw, event.timeStamp.inMicroseconds);
     } else if (isTouch) {
       pressure = event.pressure > 0 ? event.pressure : 0.5;
     }
@@ -1963,7 +2543,18 @@ class ViewerController extends ChangeNotifier {
 
   /// Commit a stroke drawn by the native overlay. Points are already canonical.
   void commitNativeStroke(List<InkPoint> points, [String? strokeId]) {
-    if (readOnly || points.isEmpty || _active != null) return;
+    if (readOnly || points.isEmpty) return;
+    // A stale Flutter pointer stroke must not swallow the native commit (for
+    // example if a synthesized mouse pointer also reached Flutter). The
+    // native overlay owns pointer input inside the canvas, so discard it.
+    if (_active != null) {
+      _active = null;
+      ink.setActive(null);
+      _pressureShaper.beginStroke();
+      _predictor.clear();
+      _strokeTimedSamples.clear();
+      _clearPrediction();
+    }
     final tool = switch (_tool) {
       ViewerTool.pen || ViewerTool.shape => Tool.pen,
       ViewerTool.highlighter => Tool.highlighter,
@@ -1981,11 +2572,12 @@ class ViewerController extends ChangeNotifier {
       color: brushes.colorFor(_tool),
       width: brushes.widthFor(_tool),
       startedAt: now,
+      smartShape: _tool == ViewerTool.shape,
     );
     for (final point in points) {
       active.addPoint(point.copyWith(pressure: _shapePressure(point.pressure)));
     }
-    _pressureEma = null;
+    _pressureShaper.beginStroke();
     _predictor.clear();
     _strokeTimedSamples.clear();
     _clearPrediction();
@@ -2015,8 +2607,17 @@ class ViewerController extends ChangeNotifier {
     ink.setActive(null);
     if (active == null || active.points.isEmpty) return;
     var points = active.points;
-    if (_tool == ViewerTool.shape && points.length >= 3) {
-      final recognized = recognizeShape(points);
+    if (active.smartShape && points.length >= 3) {
+      // A shape drawn while zoomed in is physically small in canonical space;
+      // lowering the minimum keeps it recognizable without weakening the
+      // default threshold at normal zoom.
+      final minDiagonal = (10.0 / transformer.scale)
+          .clamp(1.0, 10.0)
+          .toDouble();
+      final recognized = recognizeShape(
+        points,
+        options: ShapeRecognitionOptions(minDiagonal: minDiagonal),
+      );
       if (recognized != null) points = recognized.points;
     }
     final stroke = Stroke(
@@ -2191,6 +2792,21 @@ class ViewerController extends ChangeNotifier {
     text: view.text,
     created: view.created.toInt(),
     author: view.author,
+    rotation: view.rotation,
+  );
+
+  TextView _textView(TextAnnotation text) => TextView(
+    id: text.id,
+    page: text.page,
+    x: text.x,
+    y: text.y,
+    width: text.width,
+    fontSize: text.fontSize,
+    color: text.color,
+    text: text.text,
+    created: text.created,
+    author: text.author,
+    rotation: text.rotation,
   );
 
   void _onRemoteLive(InkLivePayload live) {

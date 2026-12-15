@@ -65,7 +65,7 @@ Windows 本地可能因页面文件不足无法跑完整 `cargo test --workspace
 - Rust：`cargo fmt`；错误用 `anyhow`/`thiserror`，不要 `unwrap()` 处理可恢复错误；
   新增公共 API 写文档注释。
 - Dart：`dart format`；遵循 `flutter_lints`；UI 文案保持中文与现有风格一致。
-- TypeScript（回退客户端）：`npm run typecheck`，遵循现有 ESLint/Prettier 配置。
+- 脚本/契约：Node.js 仅用于 `scripts/` 下的契约、版本、发布与 Obsidian 测试。
 - 注释解释**为什么**，不要复述代码；临时方案标注 TODO 与 issue 编号。
 
 ## 协议与 PDF 写入

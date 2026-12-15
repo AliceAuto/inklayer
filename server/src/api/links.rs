@@ -4,12 +4,13 @@
 //! URL. `GET /edit` verifies the signature and enqueues the control request;
 //! no local client is needed on the machine that opens the link.
 
+use crate::auth::AuthUser;
 use crate::control::{normalize_intent, normalize_target};
 use crate::doc_index;
 use crate::error::ApiError;
 use crate::link_signing;
 use crate::state::AppState;
-use axum::extract::{Query, State};
+use axum::extract::{Extension, Query, State};
 use axum::http::{header, HeaderValue};
 use axum::response::{Html, IntoResponse, Response};
 use axum::Json;
@@ -19,6 +20,8 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
+
+use super::common::{load_owned_doc, normalize_doc_id};
 
 const DEFAULT_TTL_SECONDS: u64 = 3600;
 const MAX_TTL_SECONDS: u64 = 86_400;
@@ -61,10 +64,6 @@ fn normalize_base_url(raw: Option<&str>) -> Option<String> {
     Some(value.to_string())
 }
 
-fn valid_doc(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
-}
-
 fn escape(value: &str) -> String {
     value
         .replace('&', "&amp;")
@@ -76,17 +75,11 @@ fn escape(value: &str) -> String {
 
 pub async fn create(
     State(state): State<Arc<AppState>>,
+    Extension(auth): Extension<AuthUser>,
     Json(request): Json<CreateLinkRequest>,
 ) -> Result<Json<Value>, ApiError> {
-    let doc_id = request.doc_id.trim().to_ascii_lowercase();
-    if !valid_doc(&doc_id) {
-        return Err(ApiError::BadRequest(
-            "doc_id must be 64 hexadecimal characters".to_string(),
-        ));
-    }
-    let row = doc_index::get_doc(&state.pool, &doc_id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("doc {doc_id} not indexed")))?;
+    let doc_id = normalize_doc_id(&request.doc_id)?;
+    let row = load_owned_doc(&state, &auth.user_id, &doc_id).await?;
     if row.status != "live" {
         return Err(ApiError::Conflict(format!(
             "document {doc_id} is {}",
@@ -153,7 +146,7 @@ pub async fn open_edit(
     let Some(doc_id) = query.doc.as_deref().map(str::to_ascii_lowercase) else {
         return bad_request("缺少 doc 参数");
     };
-    if !valid_doc(&doc_id) {
+    if doc_index::normalize_doc_id(&doc_id).is_none() {
         return bad_request("doc_id 无效");
     }
     let Some(page) = query.page.filter(|value| *value >= 1) else {
@@ -197,6 +190,7 @@ pub async fn open_edit(
     }
     let request_id = Uuid::now_v7().to_string();
     let (delivered, queued) = state.control.publish(
+        &row.owner_id,
         &request_id,
         &doc_id,
         page,

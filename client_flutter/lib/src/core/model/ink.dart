@@ -1,5 +1,4 @@
-/// Shared stroke model. Wire/CRDT encoding mirrors `server/src/crdt/schema.rs`
-/// and `client/src/model.ts`.
+/// Shared stroke model. Wire/CRDT encoding mirrors `server/src/crdt/schema.rs`.
 library;
 
 // Protocol constants mirror the upstream TypeScript names.
@@ -138,6 +137,7 @@ class TextAnnotation {
     required this.text,
     required this.created,
     required this.author,
+    this.rotation = 0,
   });
 
   final String id;
@@ -159,6 +159,34 @@ class TextAnnotation {
   final int created;
 
   final String author;
+
+  /// Object rotation in canonical radians, counter-clockwise around the text
+  /// box centre. Older records decode to 0.
+  final double rotation;
+
+  TextAnnotation copyWith({
+    double? x,
+    double? y,
+    double? width,
+    double? fontSize,
+    int? color,
+    String? text,
+    double? rotation,
+  }) {
+    return TextAnnotation(
+      id: id,
+      page: page,
+      x: x ?? this.x,
+      y: y ?? this.y,
+      width: width ?? this.width,
+      fontSize: fontSize ?? this.fontSize,
+      color: color ?? this.color,
+      text: text ?? this.text,
+      created: created,
+      author: author,
+      rotation: rotation ?? this.rotation,
+    );
+  }
 }
 
 /// Shape stored in the Yjs `texts` map (plain JSON-compatible value).
@@ -173,6 +201,7 @@ class TextValue {
     required this.text,
     required this.created,
     required this.author,
+    this.rot = 0,
   });
 
   final int page;
@@ -193,6 +222,9 @@ class TextValue {
   final int created;
 
   final String author;
+
+  /// Object rotation in canonical radians; serialized as `rot`.
+  final double rot;
 }
 
 /// Shape stored in the Yjs `strokes` map (plain JSON-compatible value).
@@ -373,6 +405,7 @@ TextValue? _textValueFrom(Object? value) {
   }
   final created = _finiteNumber(value['created']) ?? 0;
   final author = value['author'] is String ? value['author'] as String : '';
+  final rot = _finiteNumber(value['rot']) ?? 0;
   return TextValue(
     page: page.toInt(),
     x: x.toDouble(),
@@ -383,6 +416,7 @@ TextValue? _textValueFrom(Object? value) {
     text: text,
     created: created.toInt(),
     author: author,
+    rot: rot.toDouble(),
   );
 }
 
@@ -425,8 +459,8 @@ StrokeValue toStrokeValue(Stroke stroke) {
 
 /// Decodes a CRDT `texts` map value into a [TextAnnotation], or `null`.
 ///
-/// Mirrors `decodeText` in `client/src/sync/StrokeStore.ts`: `font` becomes
-/// [TextAnnotation.fontSize], while missing `created`/`author` default.
+/// `font` becomes [TextAnnotation.fontSize], while missing `created`/`author`
+/// default.
 TextAnnotation? decodeText(String id, Object? value) {
   final textValue = _textValueFrom(value);
   if (textValue == null) return null;
@@ -441,6 +475,7 @@ TextAnnotation? decodeText(String id, Object? value) {
     text: textValue.text,
     created: textValue.created,
     author: textValue.author,
+    rotation: textValue.rot,
   );
 }
 
@@ -456,5 +491,6 @@ TextValue toTextValue(TextAnnotation text) {
     text: text.text,
     created: text.created,
     author: text.author,
+    rot: text.rotation,
   );
 }

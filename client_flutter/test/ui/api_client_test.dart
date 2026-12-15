@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -163,6 +164,57 @@ void main() {
     expect(manifest.docId, 'doc-1');
     expect(manifest.pageCount, 1);
     expect(manifest.pages.single.cropbox, [0.0, 0.0, 100.0, 200.0]);
+    client.close();
+  });
+
+  test('importPdf 走分块上传并解析导入结果', () async {
+    final chunkOffsets = <String>[];
+    final chunkLengths = <int>[];
+    final client = ApiClient(
+      baseUrl: 'http://example.com',
+      token: 't',
+      httpClient: MockClient((request) async {
+        if (request.method == 'POST' && request.url.path == '/api/v1/uploads') {
+          expect(request.headers['X-InkLayer-Vault'], 'v1');
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          expect(body['name'], 'a.pdf');
+          expect(body['total_bytes'], 5);
+          return _json({
+            'upload_id': 'u1',
+            'chunk_size': 2,
+            'received': 0,
+            'total_bytes': 5,
+          });
+        }
+        if (request.method == 'PUT' &&
+            request.url.path == '/api/v1/uploads/u1/chunk') {
+          chunkOffsets.add(request.url.queryParameters['offset']!);
+          chunkLengths.add(request.bodyBytes.length);
+          return _json({'upload_id': 'u1', 'received': 0, 'total_bytes': 5});
+        }
+        if (request.method == 'POST' &&
+            request.url.path == '/api/v1/uploads/u1/complete') {
+          return _json({
+            'doc_id': 'doc-1',
+            'path': '/managed/doc-1.pdf',
+            'page_count': 1,
+          });
+        }
+        fail('unexpected request: ${request.method} ${request.url}');
+      }),
+    );
+
+    final doc = await client.importPdf(
+      name: 'a.pdf',
+      bytes: Uint8List.fromList(utf8.encode('%PDF-')),
+      vaultId: 'v1',
+    );
+
+    expect(doc.docId, 'doc-1');
+    expect(doc.path, '/managed/doc-1.pdf');
+    expect(doc.pageCount, 1);
+    expect(chunkOffsets, ['0', '2', '4']);
+    expect(chunkLengths, [2, 2, 1]);
     client.close();
   });
 

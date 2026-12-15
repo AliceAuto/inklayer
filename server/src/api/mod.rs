@@ -7,14 +7,19 @@ pub mod releases;
 pub mod sessions;
 pub mod tiles;
 pub mod uploads;
+pub mod users;
+pub mod vaults;
 
+pub(crate) mod common;
+
+use crate::auth::AuthUser;
 use crate::error::ApiError;
 use crate::state::{token_eq, AppState};
 use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::{header, HeaderValue};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{delete, get, post, put};
 use axum::Router;
 use std::sync::Arc;
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
@@ -26,7 +31,11 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/open", get(open_page::open))
         .route("/edit", get(links::open_edit))
         .route("/api/v1/control/links", post(links::create))
+        .route("/api/v1/users", get(users::list).post(users::create))
         .route("/api/v1/docs", get(docs::list))
+        .route("/api/v1/vaults", get(vaults::list).post(vaults::register))
+        .route("/api/v1/vaults/{vault_id}", get(vaults::get))
+        .route("/api/v1/vaults/{vault_id}/scan", post(vaults::scan))
         .route("/api/v1/docs/scan", axum::routing::post(docs::scan))
         .route("/api/v1/docs/by-path", get(docs::by_path))
         .route(
@@ -51,7 +60,22 @@ pub fn router(state: Arc<AppState>) -> Router {
         )
         .route("/api/v1/docs/{doc_id}", get(docs::get))
         .route("/api/v1/docs/{doc_id}/manifest", get(docs::manifest))
-        .route("/api/v1/docs/{doc_id}/strokes", get(docs::strokes))
+        .route(
+            "/api/v1/docs/{doc_id}/strokes",
+            get(docs::strokes).post(docs::add_stroke),
+        )
+        .route(
+            "/api/v1/docs/{doc_id}/strokes/{stroke_id}",
+            delete(docs::delete_stroke),
+        )
+        .route(
+            "/api/v1/docs/{doc_id}/strokes/{stroke_id}/restore",
+            post(docs::restore_stroke),
+        )
+        .route(
+            "/api/v1/docs/{doc_id}/state",
+            get(docs::state).post(docs::apply_state),
+        )
         .route("/api/v1/docs/{doc_id}/path", get(docs::path))
         .route(
             "/api/v1/docs/{doc_id}/flush",
@@ -84,12 +108,10 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/api/v1/control/requests/{request_id}/status",
             post(crate::control::update_request_status),
         )
-        .route("/api/v1/releases/latest", get(releases::latest))
         .route(
             "/api/v1/releases/{channel}/latest",
             get(releases::latest_channel),
         )
-        .route("/api/v1/releases/download/{name}", get(releases::download))
         .route(
             "/api/v1/releases/{channel}/download/{name}",
             get(releases::download_channel),
@@ -118,7 +140,7 @@ pub fn router(state: Arc<AppState>) -> Router {
 
 async fn require_token(
     State(state): State<Arc<AppState>>,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> Response {
     if request.uri().path() == "/api/v1/health"
@@ -129,10 +151,19 @@ async fn require_token(
         return next.run(request).await;
     }
     let provided = extract_token(request.headers(), request.uri().query());
-    match provided {
-        Some(token) if token_eq(state.auth_token(), &token) => next.run(request).await,
-        _ => ApiError::Unauthorized.into_response(),
-    }
+    let user = match provided {
+        Some(token) if token_eq(state.auth_token(), &token) => AuthUser {
+            user_id: state.config.owner_id.clone(),
+            role: "admin".to_string(),
+        },
+        Some(token) => match state.authenticate(&token).await {
+            Some(user) => user,
+            None => return ApiError::Unauthorized.into_response(),
+        },
+        None => return ApiError::Unauthorized.into_response(),
+    };
+    request.extensions_mut().insert(user);
+    next.run(request).await
 }
 
 fn extract_token(headers: &header::HeaderMap, query: Option<&str>) -> Option<String> {

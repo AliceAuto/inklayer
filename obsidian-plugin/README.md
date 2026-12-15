@@ -124,6 +124,70 @@ Android 与 PC 是同一类编辑客户端，可二选一或并存；插件不�
   - **PC**：向 `pc` 目标发送。
 - 通过 `POST /api/v1/control/open` 精确到当前 PDF 页码。
 
+## 内嵌笔迹编辑
+
+插件在 Obsidian 内置 PDF 视图的每一页上叠加一个透明 Canvas，不替换 PDF.js，
+也不接管 PDF++ 的工具栏：
+
+- 点击 PDF 标题栏的铅笔按钮进入编辑模式；
+- 支持钢笔、荧光笔、马克笔、形状笔（直线/矩形/椭圆）、激光笔、橡皮、套索删除、
+  颜色和笔宽；
+- 笔画在本地即时显示，抬笔后 `POST /api/v1/docs/{doc_id}/strokes` 写入服务端 CRDT；
+- 服务端广播 Yjs 更新并烘焙 PDF，插件检测 `ink_rev` 后重载 PDF.js；
+- 命令面板提供“撤销/重做上一笔 Obsidian 笔迹编辑”。
+
+当前仍未对齐 PC/Android 的能力：部分擦除（切断长笔画）、套索移动/复制/缩放/旋转、
+文本插入与编辑、箭头/三角形形状识别、页面 PNG/SVG 导出、压感曲线与预测参数调节。
+这些需要继续扩展服务端 HTTP API 或 Obsidian 侧交互。
+
+坐标使用页面 `cropbox`/`rotation` 转换到 canonical PDF 点，再写入 CRDT；因此 PC、
+Android 与 Obsidian 看到的是同一套笔迹。关闭编辑模式后 Canvas 设置
+`pointer-events: none`，PDF 文本选择、链接和 PDF++ 的批注交互不受影响。
+
+### PDF++ 兼容
+
+PDF++ 和本插件可以同时启用。兼容策略：
+
+- 不修改 `.pdf-toolbar`、PDF++ 的批注层或链接 DOM；
+- 使用 `.page[data-page-number]` 定位页面，兼容 PDF++ 的嵌入 PDF；
+- 编辑模式关闭时覆盖层完全穿透，PDF++ 的文本选择/链接/高亮照常工作；
+- 编辑模式开启时，只有页面区域接管指针，PDF++ 的侧栏、菜单和弹窗仍在画布之外。
+
+如果 PDF++ 将来改变页面结构，插件会在 `MutationObserver` 中重新挂载 Canvas；
+也可以通过命令 `重新读取当前 PDF 的 Vessel PDF 文档` 强制刷新。
+
+## URI / 深链
+
+先区分三种 scheme：
+
+| URI | 归属 | 作用 |
+| --- | --- | --- |
+| `obsidian://open?path=...` | Obsidian 原生 | 在 Obsidian 中打开 vault 内文件；不携带 Vessel 的 `doc_id`/页码，也不会直接唤起 PC/移动端 |
+| `obsidian://vesselpdf?...` | 本插件注册 | 打开 vault 内 PDF，并可按页码发送到 PC/Android，或刷新托管副本 |
+| `vesselpdf://open?doc=...&page=...` | Vessel PDF 客户端（安装包注册） | 直接唤起已安装的 Flutter 客户端；`inklayer://` 为旧链接兼容 |
+
+插件注册的自定义 action 支持：
+
+- `path` 或 `file`：vault 相对路径，或位于当前 vault 内的绝对路径；
+- `page`：页码，从 1 开始；
+- `action`：
+  - `open`（默认）：只在 Obsidian 中打开；
+  - `send`：调用 `POST /api/v1/control/open`，并打开本地 PDF；
+  - `refresh` / `download`：刷新托管副本；
+- `target`：`pc`、`android`、`ios`（提供 `target` 时默认执行 `send`）。
+
+示例（绝对路径需要 URL 编码）：
+
+```text
+obsidian://vesselpdf?path=paper.pdf&page=4&action=open
+obsidian://vesselpdf?path=paper.pdf&page=4&action=send&target=pc
+obsidian://vesselpdf?path=D%3A%5Cvault%5Cpaper.pdf&page=4&action=send&target=pc
+```
+
+> `obsidian://open?path=...` 仍然是 Obsidian 自己的入口。它打开 PDF 后，插件会在轮询中
+> 识别当前 PDF 并按需绑定；如果要“打开并发送到某台设备”，使用上面的
+> `obsidian://vesselpdf`。
+
 ## 关于 `![[...]]` 嵌入
 
 `![[paper.pdf]]`（以及 `![[paper.pdf#page=3]]`）是 **Obsidian 自带的 PDF 嵌入**，

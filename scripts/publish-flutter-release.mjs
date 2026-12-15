@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 /**
- * Publish a Flutter client release to the separate `latest-flutter.json`
- * channel. The Tauri `latest.json` channel is intentionally untouched.
+ * Publish a Flutter client release to `latest-flutter.json`.
  *
  *   node scripts/publish-flutter-release.mjs 0.3.0 --notes "PDF tile fix"
  */
@@ -30,25 +29,30 @@ if (!version || !/^\d+\.\d+\.\d+(?:[-+].+)?$/.test(version)) {
 const notesIndex = process.argv.indexOf("--notes");
 const notes = notesIndex >= 0 ? process.argv[notesIndex + 1] ?? "" : "";
 
-function newest(pattern) {
+function newest(matches) {
   if (!existsSync(artifacts)) return null;
   return readdirSync(artifacts)
-    .filter((name) => pattern.test(name))
+    .filter((name) => matches(name.toLowerCase()))
     .map((name) => ({ name, path: join(artifacts, name), mtime: statSync(join(artifacts, name)).mtimeMs }))
     .sort((a, b) => b.mtime - a.mtime)[0]?.path ?? null;
 }
 
+// Match the requested version exactly. Picking "the newest file that looks
+// like an installer" silently published the previous version's installer under
+// the new version's name.
+const windowsName = `VesselPDF_${version}_x64-setup.exe`.toLowerCase();
+const androidName = `vessel-pdf-${version}-arm64.apk`.toLowerCase();
 const sources = [
   {
     platform: "windows-x64",
     kind: "installer",
-    source: newest(/^VesselPDF_.*_x64-setup\.exe$/i),
+    source: newest((name) => name === windowsName),
     name: `VesselPDF_${version}_x64-setup.exe`,
   },
   {
     platform: "android-arm64",
     kind: "apk",
-    source: newest(/^vessel-pdf-.*-arm64\.apk$/i),
+    source: newest((name) => name === androidName),
     name: `vessel-pdf-${version}-arm64.apk`,
   },
 ];

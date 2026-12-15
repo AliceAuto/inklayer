@@ -167,7 +167,8 @@
       "color",
       "text",
       "created",
-      "author"
+      "author",
+      "rot"
     ]
   },
   "geometry": {
@@ -231,8 +232,8 @@
     "bboxPaddingPt": 1.0,
     "annotationRectPaddingPt": 1.0,
     "inkGeom": {
-      "version": "INK_GEOM_V1",
-      "thinning": 0.6,
+      "version": "INK_GEOM_V2",
+      "thinning": 0.8,
       "smoothing": 0.5,
       "streamline": 0.5,
       "simplifyTolerancePt": 0.15,

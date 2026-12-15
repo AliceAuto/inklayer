@@ -10,7 +10,8 @@ class PredictionSettings {
   static const String telemetryKey = 'inklayer:prediction-telemetry';
   static const String pressureCurveKey = 'inklayer:pressure-curve';
   static const String nativeInkKey = 'inklayer:native-ink-overlay';
-  static const String pressureGainKey = 'inklayer:pressure-gain';
+  static const String pressureGainKey = 'inklayer:pressure-gain-v2';
+  static const String fingerDrawKey = 'inklayer:finger-draw';
   static const double defaultGain = 1.0;
 
   static Future<double> loadGain() async {
@@ -83,19 +84,44 @@ class PredictionSettings {
     }
   }
 
+  /// Whether a finger may ink on a tablet. Off keeps one-finger panning.
+  static Future<bool> loadFingerDraw() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return prefs.getBool(fingerDrawKey) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<void> saveFingerDraw(bool value) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(fingerDrawKey, value);
+    } catch (_) {
+      // A settings write must never break drawing.
+    }
+  }
+
   static Future<double> loadPressureGain() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      return (prefs.getDouble(pressureGainKey) ?? 1.0).clamp(0.5, 2.0);
+      return (prefs.getDouble(pressureGainKey) ?? 1.35).clamp(
+        pressureGainMin,
+        pressureGainMax,
+      );
     } catch (_) {
-      return 1.0;
+      return 1.35;
     }
   }
 
   static Future<void> savePressureGain(double value) async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setDouble(pressureGainKey, value.clamp(0.5, 2.0));
+      await prefs.setDouble(
+        pressureGainKey,
+        value.clamp(pressureGainMin, pressureGainMax),
+      );
     } catch (_) {
       // A settings write must never break drawing.
     }

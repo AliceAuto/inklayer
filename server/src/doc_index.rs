@@ -17,12 +17,24 @@ use std::path::{Path, PathBuf};
 pub const DEFAULT_HEAD_BYTES: usize = 65_536;
 pub const DEFAULT_TAIL_BYTES: usize = 65_536;
 
+/// A vault-scoped listing shows the vault-relative binding path, not the
+/// global physical path (the same document may live in several vaults).
+const SCOPED_DOC_COLUMNS: &str = "docs.doc_id, docs.baseline_hash, \
+    docs.current_hash, vault_docs.path AS path, vault_docs.path AS vault_path, \
+    docs.byte_size, \
+    docs.page_count, docs.page_box_sig, docs.epoch, docs.ink_rev, \
+    docs.next_obj_no, docs.status, docs.quarantined_reason, \
+    docs.last_seen_at, docs.created_at, docs.owner_id";
+
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct DocRow {
     pub doc_id: String,
     pub baseline_hash: String,
     pub current_hash: String,
     pub path: String,
+    /// Logical vault-relative path. Independent of the host filesystem path.
+    #[sqlx(default)]
+    pub vault_path: Option<String>,
     pub byte_size: i64,
     pub page_count: i64,
     pub page_box_sig: String,
@@ -33,6 +45,15 @@ pub struct DocRow {
     pub quarantined_reason: Option<String>,
     pub last_seen_at: i64,
     pub created_at: i64,
+    pub owner_id: String,
+}
+
+/// Optional vault binding written after a document is indexed.
+#[derive(Debug, Clone, Copy)]
+pub struct DocBinding<'a> {
+    pub vault_id: &'a str,
+    pub path: &'a str,
+    pub local_hash: Option<&'a str>,
 }
 
 #[derive(Debug, Clone)]
@@ -53,6 +74,9 @@ pub struct ScanReport {
     pub added: usize,
     pub updated: usize,
     pub skipped: usize,
+    /// Bound documents whose host file is currently absent. They are not
+    /// deleted: CRDT/history must survive a temporary unmount or deletion.
+    pub missing: usize,
     pub errors: Vec<String>,
 }
 
@@ -88,24 +112,105 @@ pub fn embedded_doc_id(doc: &Document) -> Option<String> {
         _ => return None,
     };
     let bytes = dict.get(INFO_DOC_ID_KEY.as_bytes()).ok()?.as_str().ok()?;
-    let text = String::from_utf8_lossy(bytes).trim().to_string();
-    if text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        Some(text.to_ascii_lowercase())
-    } else {
-        None
+    normalize_doc_id(&String::from_utf8_lossy(bytes))
+}
+
+/// Canonical public document id: 64 lowercase hex characters. Shared by every
+/// entry point that accepts a doc id from a client or URL.
+pub fn normalize_doc_id(raw: &str) -> Option<String> {
+    let value = raw.trim().to_ascii_lowercase();
+    (value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(value)
+}
+
+/// Same digest as [`content_hash`] but reads only the head/tail windows.
+fn content_hash_path(path: &Path) -> std::io::Result<String> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let mut file = std::fs::File::open(path)?;
+    let size = file.metadata()?.len();
+    let head_len = size.min(DEFAULT_HEAD_BYTES as u64) as usize;
+    let tail_len = size.min(DEFAULT_TAIL_BYTES as u64) as usize;
+    let mut head = vec![0u8; head_len];
+    if head_len > 0 {
+        file.read_exact(&mut head)?;
     }
+    let mut tail = vec![0u8; tail_len];
+    if tail_len > 0 {
+        file.seek(SeekFrom::End(-(tail_len as i64)))?;
+        file.read_exact(&mut tail)?;
+    }
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(&head);
+    hasher.update(&tail);
+    hasher.update(&size.to_le_bytes());
+    Ok(hasher.finalize().to_hex().to_string())
+}
+
+/// Drop image XObjects while parsing. Page geometry and `/Info` never need
+/// them, and a 500 MB PDF otherwise materializes another full copy of every
+/// image stream in the document graph.
+///
+/// lopdf ignores the returned object for direct objects but stores it for
+/// objects inside `/ObjStm`. Returning a clone (rather than moving the value
+/// out with `mem::replace`) is required: replacing would turn every direct
+/// object, including `/Info`, into null.
+fn skip_image_streams(
+    (object_id, generation): (u32, u16),
+    object: &mut Object,
+) -> Option<((u32, u16), Object)> {
+    if let Object::Stream(stream) = object {
+        if stream
+            .dict
+            .get(b"Subtype")
+            .ok()
+            .and_then(|value| value.as_name().ok())
+            .is_some_and(|name| name == b"Image")
+        {
+            return None;
+        }
+    }
+    Some(((object_id, generation), object.clone()))
+}
+
+/// Content identity for a document first seen through a vault. Including the
+/// vault keeps identical bytes in two vaults as two independent documents, so
+/// baking one never silently rewrites the other's file.
+pub fn scoped_doc_id(owner_id: &str, vault_id: &str, content_hash: &str) -> String {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(owner_id.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(vault_id.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(content_hash.as_bytes());
+    hasher.finalize().to_hex().to_string()
 }
 
 pub fn inspect_file(path: &Path, max_bytes: u64) -> Result<InspectedFile, IdentityError> {
+    inspect_file_scoped(path, max_bytes, None)
+}
+
+/// Inspect a PDF, optionally anchoring a brand-new document to an owner/vault.
+/// An embedded `/InkLayerDocId` always wins so a baked copy keeps its identity
+/// when it moves back into the vault.
+pub fn inspect_file_scoped(
+    path: &Path,
+    max_bytes: u64,
+    scope: Option<(&str, &str)>,
+) -> Result<InspectedFile, IdentityError> {
     let metadata = std::fs::metadata(path)?;
     if metadata.len() > max_bytes {
         return Err(IdentityError::TooLarge(metadata.len()));
     }
-    let bytes = std::fs::read(path)?;
-    let doc = Document::load_mem(&bytes)?;
+    // `load_filtered` still streams the file once, but skipping image
+    // XObjects keeps the retained object graph small. The old `load_mem`
+    // held the raw 500 MB buffer plus every image stream at the same time.
+    let doc = Document::load_filtered(path, skip_image_streams)?;
     let pages = extract_pages(&doc)?;
-    let hash = content_hash(&bytes);
-    let doc_id = embedded_doc_id(&doc).unwrap_or_else(|| hash.clone());
+    let hash = content_hash_path(path)?;
+    let doc_id = embedded_doc_id(&doc).unwrap_or_else(|| match scope {
+        Some((owner_id, vault_id)) => scoped_doc_id(owner_id, vault_id, &hash),
+        None => hash.clone(),
+    });
     let page_count = pages.len() as u32;
     let page_box_sig = page_box_sig(&pages);
     Ok(InspectedFile {
@@ -117,6 +222,38 @@ pub fn inspect_file(path: &Path, max_bytes: u64) -> Result<InspectedFile, Identi
         page_box_sig,
         pages,
     })
+}
+
+/// A baked PDF copied from another user carries that user's embedded
+/// `/InkLayerDocId`. Reusing it would share (or leak) another user's history, so
+/// assign a fresh owner/vault-scoped identity. The next bake rewrites the Info
+/// id to the new value.
+pub async fn reassign_foreign_identity(
+    pool: &SqlitePool,
+    inspected: &mut InspectedFile,
+    owner_id: &str,
+    vault_id: &str,
+) -> sqlx::Result<()> {
+    if let Some(row) = get_doc(pool, &inspected.doc_id).await? {
+        let mut reassign = row.owner_id != owner_id;
+        if !reassign && !vault_id.is_empty() {
+            // An embedded /InkLayerDocId from another vault is still a foreign
+            // identity for this vault: the same bytes copied into a second
+            // vault must not share one host path or one CRDT history.
+            let bound: Option<(String,)> = sqlx::query_as(
+                "SELECT path FROM vault_docs WHERE vault_id = ?1 AND doc_id = ?2 LIMIT 1",
+            )
+            .bind(vault_id)
+            .bind(&inspected.doc_id)
+            .fetch_optional(pool)
+            .await?;
+            reassign = bound.is_none();
+        }
+        if reassign {
+            inspected.doc_id = scoped_doc_id(owner_id, vault_id, &inspected.content_hash);
+        }
+    }
+    Ok(())
 }
 
 /// Canonicalize a path and verify it is inside one of the configured roots.
@@ -197,28 +334,96 @@ pub async fn get_doc_by_path(pool: &SqlitePool, path: &Path) -> sqlx::Result<Opt
         .await
 }
 
+pub async fn get_doc_by_path_scoped(
+    pool: &SqlitePool,
+    owner_id: &str,
+    path: &Path,
+) -> sqlx::Result<Option<DocRow>> {
+    let path = path.to_string_lossy().to_string();
+    sqlx::query_as::<_, DocRow>("SELECT * FROM docs WHERE path = ?1 AND owner_id = ?2")
+        .bind(path)
+        .bind(owner_id)
+        .fetch_optional(pool)
+        .await
+}
+
 pub async fn list_docs(
     pool: &SqlitePool,
     query: Option<&str>,
     limit: i64,
     offset: i64,
 ) -> sqlx::Result<Vec<DocRow>> {
-    match query {
-        Some(query) if !query.trim().is_empty() => {
-            let pattern = format!("%{}%", query.trim());
+    list_docs_scoped(pool, "local", None, query, limit, offset).await
+}
+
+pub async fn list_docs_scoped(
+    pool: &SqlitePool,
+    owner_id: &str,
+    vault_id: Option<&str>,
+    query: Option<&str>,
+    limit: i64,
+    offset: i64,
+) -> sqlx::Result<Vec<DocRow>> {
+    let query = query.map(str::trim).filter(|value| !value.is_empty());
+    match (vault_id, query) {
+        (Some(vault_id), Some(query)) => {
+            let pattern = format!("%{query}%");
+            let sql = format!(
+                "SELECT {SCOPED_DOC_COLUMNS} FROM docs
+                 JOIN vault_docs ON vault_docs.doc_id = docs.doc_id
+                 WHERE docs.owner_id = ?1 AND vault_docs.vault_id = ?2
+                   AND vault_docs.path NOT LIKE '.%' AND vault_docs.path NOT LIKE '%/.*'
+                   AND vault_docs.path LIKE ?3
+                 ORDER BY docs.last_seen_at DESC LIMIT ?4 OFFSET ?5"
+            );
+            sqlx::query_as::<_, DocRow>(&sql)
+                .bind(owner_id)
+                .bind(vault_id)
+                .bind(pattern)
+                .bind(limit)
+                .bind(offset)
+                .fetch_all(pool)
+                .await
+        }
+        (Some(vault_id), None) => {
+            let sql = format!(
+                "SELECT {SCOPED_DOC_COLUMNS} FROM docs
+                 JOIN vault_docs ON vault_docs.doc_id = docs.doc_id
+                 WHERE docs.owner_id = ?1 AND vault_docs.vault_id = ?2
+                   AND vault_docs.path NOT LIKE '.%' AND vault_docs.path NOT LIKE '%/.*'
+                 ORDER BY docs.last_seen_at DESC LIMIT ?3 OFFSET ?4"
+            );
+            sqlx::query_as::<_, DocRow>(&sql)
+                .bind(owner_id)
+                .bind(vault_id)
+                .bind(limit)
+                .bind(offset)
+                .fetch_all(pool)
+                .await
+        }
+        (None, Some(query)) => {
+            let pattern = format!("%{query}%");
             sqlx::query_as::<_, DocRow>(
-                "SELECT * FROM docs WHERE path LIKE ?1 ORDER BY last_seen_at DESC LIMIT ?2 OFFSET ?3",
+                "SELECT docs.*, (SELECT path FROM vault_docs WHERE vault_docs.doc_id = docs.doc_id
+                 ORDER BY updated_at DESC LIMIT 1) AS vault_path
+                 FROM docs WHERE owner_id = ?1 AND docs.path LIKE ?2
+                 ORDER BY last_seen_at DESC LIMIT ?3 OFFSET ?4",
             )
+            .bind(owner_id)
             .bind(pattern)
             .bind(limit)
             .bind(offset)
             .fetch_all(pool)
             .await
         }
-        _ => {
+        (None, None) => {
             sqlx::query_as::<_, DocRow>(
-                "SELECT * FROM docs ORDER BY last_seen_at DESC LIMIT ?1 OFFSET ?2",
+                "SELECT docs.*, (SELECT path FROM vault_docs WHERE vault_docs.doc_id = docs.doc_id
+                 ORDER BY updated_at DESC LIMIT 1) AS vault_path
+                 FROM docs WHERE owner_id = ?1
+                 ORDER BY last_seen_at DESC LIMIT ?2 OFFSET ?3",
             )
+            .bind(owner_id)
             .bind(limit)
             .bind(offset)
             .fetch_all(pool)
@@ -227,13 +432,88 @@ pub async fn list_docs(
     }
 }
 
+/// Modification time of a path as unix milliseconds, if it exists.
+pub fn file_modified_ms(path: &Path) -> Option<i64> {
+    let modified = std::fs::metadata(path).ok()?.modified().ok()?;
+    let duration = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
+    i64::try_from(duration.as_millis()).ok()
+}
+
+/// Single-user multi-device LWW for the same doc_id appearing at two paths
+/// (for example a Syncthing/Obsidian Sync conflict copy). The candidate wins
+/// only when it is strictly newer than the current canonical file; a small
+/// tolerance absorbs filesystem timestamp granularity and copy skew.
+pub fn candidate_is_newer(existing: &Path, candidate: &Path) -> bool {
+    let Some(candidate_ms) = file_modified_ms(candidate) else {
+        return false;
+    };
+    let Some(existing_ms) = file_modified_ms(existing) else {
+        return true;
+    };
+    candidate_ms > existing_ms.saturating_add(1_000)
+}
+
 pub async fn upsert_doc(pool: &SqlitePool, inspected: &InspectedFile) -> sqlx::Result<DocRow> {
+    upsert_doc_scoped(pool, inspected, "local", None).await
+}
+
+/// Index a document under one owner, optionally binding it to a vault.
+pub async fn upsert_doc_scoped(
+    pool: &SqlitePool,
+    inspected: &InspectedFile,
+    owner_id: &str,
+    binding: Option<DocBinding<'_>>,
+) -> sqlx::Result<DocRow> {
     let now = now_ms();
-    let path = inspected.path.to_string_lossy().to_string();
+    let scan_path = inspected.path.to_string_lossy().to_string();
+    let mut path = scan_path.clone();
+    // A watch-root scan must not steal a document that a vault already owns.
+    // The vault binding is the user-visible path; the scan copy is only an
+    // alias (for example `.demo/vault` vs an Obsidian vault copy).
+    if binding.is_none() {
+        let bound: Option<(String,)> =
+            sqlx::query_as("SELECT path FROM vault_docs WHERE doc_id = ?1 LIMIT 1")
+                .bind(&inspected.doc_id)
+                .fetch_optional(pool)
+                .await?;
+        let existing_path: Option<(String,)> =
+            sqlx::query_as("SELECT path FROM docs WHERE doc_id = ?1")
+                .bind(&inspected.doc_id)
+                .fetch_optional(pool)
+                .await?;
+        if let Some((existing_path,)) = existing_path {
+            if bound.is_some() {
+                path = existing_path;
+            } else if existing_path != scan_path
+                && !candidate_is_newer(Path::new(&existing_path), &inspected.path)
+            {
+                // The doc_id is shared by two synced copies; the newer file
+                // stays canonical and the stale duplicate is only an alias.
+                sqlx::query(
+                    "INSERT INTO doc_aliases(doc_id, path, seen_at) VALUES (?1, ?2, ?3)
+                     ON CONFLICT(doc_id, path) DO UPDATE SET seen_at = excluded.seen_at",
+                )
+                .bind(&inspected.doc_id)
+                .bind(&scan_path)
+                .bind(now)
+                .execute(pool)
+                .await?;
+                if let Some(row) = get_doc(pool, &inspected.doc_id).await? {
+                    if row.owner_id != owner_id {
+                        return Err(sqlx::Error::Protocol(format!(
+                            "doc {} belongs to another owner",
+                            inspected.doc_id
+                        )));
+                    }
+                    return Ok(row);
+                }
+            }
+        }
+    }
     // A different doc occupying the same path is an external replacement; keep
     // its alias for diagnostics but release the UNIQUE(path) slot.
     sqlx::query("DELETE FROM docs WHERE path = ?1 AND doc_id <> ?2")
-        .bind(&path)
+        .bind(&scan_path)
         .bind(&inspected.doc_id)
         .execute(pool)
         .await?;
@@ -242,22 +522,30 @@ pub async fn upsert_doc(pool: &SqlitePool, inspected: &InspectedFile) -> sqlx::R
     // while the server was stopped). Bump the render epoch when the content
     // hash changed so immutable tile URLs from the previous bytes are not
     // reused after a restart.
-    let existing: Option<(String, i64)> =
-        sqlx::query_as("SELECT current_hash, epoch FROM docs WHERE doc_id = ?1")
+    let existing: Option<(String, i64, String)> =
+        sqlx::query_as("SELECT current_hash, epoch, owner_id FROM docs WHERE doc_id = ?1")
             .bind(&inspected.doc_id)
             .fetch_optional(pool)
             .await?;
+    if let Some((_, _, existing_owner)) = &existing {
+        if existing_owner != owner_id {
+            return Err(sqlx::Error::Protocol(format!(
+                "doc {} belongs to another owner",
+                inspected.doc_id
+            )));
+        }
+    }
     let epoch = match existing {
-        Some((hash, epoch)) if hash != inspected.content_hash => epoch.saturating_add(1),
-        Some((_, epoch)) => epoch,
+        Some((hash, epoch, _)) if hash != inspected.content_hash => epoch.saturating_add(1),
+        Some((_, epoch, _)) => epoch,
         None => 0,
     };
 
     sqlx::query(
         "INSERT INTO docs
            (doc_id, baseline_hash, current_hash, path, byte_size, page_count, page_box_sig,
-            epoch, ink_rev, next_obj_no, status, last_seen_at, created_at)
-         VALUES (?1, ?2, ?2, ?3, ?4, ?5, ?6, ?7, 0, 0, 'live', ?8, ?8)
+            epoch, ink_rev, next_obj_no, status, last_seen_at, created_at, owner_id)
+         VALUES (?1, ?2, ?2, ?3, ?4, ?5, ?6, ?7, 0, 0, 'live', ?8, ?8, ?9)
          ON CONFLICT(doc_id) DO UPDATE SET
            current_hash = excluded.current_hash,
            path = excluded.path,
@@ -275,6 +563,7 @@ pub async fn upsert_doc(pool: &SqlitePool, inspected: &InspectedFile) -> sqlx::R
     .bind(&inspected.page_box_sig)
     .bind(epoch)
     .bind(now)
+    .bind(owner_id)
     .execute(pool)
     .await?;
 
@@ -283,7 +572,7 @@ pub async fn upsert_doc(pool: &SqlitePool, inspected: &InspectedFile) -> sqlx::R
          ON CONFLICT(doc_id, path) DO UPDATE SET seen_at = excluded.seen_at",
     )
     .bind(&inspected.doc_id)
-    .bind(&path)
+    .bind(&scan_path)
     .bind(now)
     .execute(pool)
     .await?;
@@ -291,10 +580,33 @@ pub async fn upsert_doc(pool: &SqlitePool, inspected: &InspectedFile) -> sqlx::R
     if !inspected.pages.is_empty() {
         replace_pages(pool, &inspected.doc_id, &inspected.pages).await?;
     }
+    if let Some(binding) = binding {
+        crate::vaults::bind_doc(
+            pool,
+            binding.vault_id,
+            &inspected.doc_id,
+            binding.path,
+            binding.local_hash,
+        )
+        .await?;
+    }
     get_doc(pool, &inspected.doc_id)
         .await?
         .context("doc disappeared after upsert")
         .map_err(|error| sqlx::Error::Protocol(error.to_string()))
+}
+
+/// Point a document at a new canonical host path without changing its CRDT
+/// identity. Used when a vault binding resolves to a different copy than the
+/// path stored by an earlier watch-root scan.
+pub async fn set_path(pool: &SqlitePool, doc_id: &str, path: &str) -> sqlx::Result<()> {
+    sqlx::query("UPDATE docs SET path = ?2, last_seen_at = ?3 WHERE doc_id = ?1")
+        .bind(doc_id)
+        .bind(path)
+        .bind(now_ms())
+        .execute(pool)
+        .await?;
+    Ok(())
 }
 
 pub async fn record_bake(
@@ -397,7 +709,12 @@ pub async fn replace_pages(
     Ok(())
 }
 
-pub async fn scan_roots(pool: &SqlitePool, roots: &[PathBuf], max_bytes: u64) -> ScanReport {
+pub async fn scan_roots(
+    pool: &SqlitePool,
+    roots: &[PathBuf],
+    max_bytes: u64,
+    owner_id: &str,
+) -> ScanReport {
     let mut report = ScanReport::default();
     let walk_roots = roots.to_vec();
     let paths = tokio::task::spawn_blocking(move || discover_pdfs(&walk_roots))
@@ -417,7 +734,7 @@ pub async fn scan_roots(pool: &SqlitePool, roots: &[PathBuf], max_bytes: u64) ->
                     .ok()
                     .flatten()
                     .is_some();
-                match upsert_doc(pool, &inspected).await {
+                match upsert_doc_scoped(pool, &inspected, owner_id, None).await {
                     Ok(_) => {
                         if existed {
                             report.updated += 1;
@@ -475,6 +792,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn vault_scope_reassigns_embedded_identity_from_another_vault() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = crate::store::db::init(dir.path()).await.unwrap();
+        crate::vaults::ensure_user_with_token(&pool, "local", "Local", "token", "admin")
+            .await
+            .unwrap();
+        crate::vaults::register(&pool, "local", "vault-a", "A", None)
+            .await
+            .unwrap()
+            .unwrap();
+        crate::vaults::register(&pool, "local", "vault-b", "B", None)
+            .await
+            .unwrap()
+            .unwrap();
+        let original = InspectedFile {
+            doc_id: "a".repeat(64),
+            content_hash: "hash-a".to_string(),
+            path: dir.path().join("a.pdf"),
+            byte_size: 10,
+            page_count: 1,
+            page_box_sig: "sig".to_string(),
+            pages: Vec::new(),
+        };
+        upsert_doc(&pool, &original).await.unwrap();
+        crate::vaults::bind_doc(&pool, "vault-a", &original.doc_id, "a.pdf", None)
+            .await
+            .unwrap();
+
+        // Same baked PDF copied into another vault must get its own identity.
+        let mut second = original.clone();
+        second.path = dir.path().join("b.pdf");
+        reassign_foreign_identity(&pool, &mut second, "local", "vault-b")
+            .await
+            .unwrap();
+        assert_ne!(second.doc_id, original.doc_id);
+        upsert_doc(&pool, &second).await.unwrap();
+
+        // Once bound, re-opening the same vault keeps that identity.
+        crate::vaults::bind_doc(&pool, "vault-b", &second.doc_id, "b.pdf", None)
+            .await
+            .unwrap();
+        let mut reopened = second.clone();
+        reassign_foreign_identity(&pool, &mut reopened, "local", "vault-b")
+            .await
+            .unwrap();
+        assert_eq!(reopened.doc_id, second.doc_id);
+    }
+
+    #[tokio::test]
     async fn changed_content_bumps_epoch_once() {
         let dir = tempfile::tempdir().unwrap();
         let pool = crate::store::db::init(dir.path()).await.unwrap();
@@ -497,5 +863,58 @@ mod tests {
 
         let unchanged = upsert_doc(&pool, &changed).await.unwrap();
         assert_eq!(unchanged.epoch, 1);
+    }
+
+    fn set_mtime(path: &Path, time: std::time::SystemTime) {
+        let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.set_times(std::fs::FileTimes::new().set_modified(time))
+            .unwrap();
+    }
+
+    #[test]
+    fn candidate_is_newer_compares_file_mtime() {
+        let dir = tempfile::tempdir().unwrap();
+        let newer = dir.path().join("newer.pdf");
+        let older = dir.path().join("older.pdf");
+        std::fs::write(&newer, b"%PDF-1.7").unwrap();
+        std::fs::write(&older, b"%PDF-1.7").unwrap();
+        let now = std::time::SystemTime::now();
+        set_mtime(&newer, now);
+        set_mtime(&older, now - std::time::Duration::from_secs(30));
+        assert!(!candidate_is_newer(&newer, &older));
+        assert!(candidate_is_newer(&older, &newer));
+        assert!(candidate_is_newer(&dir.path().join("missing.pdf"), &newer));
+        assert!(!candidate_is_newer(&newer, &dir.path().join("missing.pdf")));
+    }
+
+    #[tokio::test]
+    async fn stale_duplicate_scan_keeps_newer_canonical_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = crate::store::db::init(dir.path()).await.unwrap();
+        let newer_path = dir.path().join("newer.pdf");
+        let older_path = dir.path().join("older.pdf");
+        std::fs::write(&newer_path, b"%PDF-1.7").unwrap();
+        std::fs::write(&older_path, b"%PDF-1.7").unwrap();
+        let now = std::time::SystemTime::now();
+        set_mtime(&newer_path, now);
+        set_mtime(&older_path, now - std::time::Duration::from_secs(30));
+        let make = |path: &Path, hash: &str| InspectedFile {
+            doc_id: "b".repeat(64),
+            content_hash: hash.to_string(),
+            path: path.to_path_buf(),
+            byte_size: 8,
+            page_count: 1,
+            page_box_sig: "sig".to_string(),
+            pages: Vec::new(),
+        };
+        let first = upsert_doc(&pool, &make(&newer_path, "hash-new"))
+            .await
+            .unwrap();
+        assert_eq!(first.path, newer_path.to_string_lossy());
+        let stale = upsert_doc(&pool, &make(&older_path, "hash-old"))
+            .await
+            .unwrap();
+        assert_eq!(stale.path, newer_path.to_string_lossy());
+        assert_eq!(stale.current_hash, "hash-new");
     }
 }

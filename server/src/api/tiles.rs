@@ -1,10 +1,13 @@
+use crate::auth::AuthUser;
 use crate::error::ApiError;
 use crate::state::AppState;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use std::sync::Arc;
+
+use super::common::load_owned_doc;
 
 #[derive(Debug, Deserialize)]
 pub struct TileQuery {
@@ -22,10 +25,12 @@ pub struct TileQuery {
 
 pub async fn tile(
     State(state): State<Arc<AppState>>,
+    Extension(auth): Extension<AuthUser>,
     Path((doc_id, page)): Path<(String, u32)>,
     Query(query): Query<TileQuery>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
+    let row = load_owned_doc(&state, &auth.user_id, &doc_id).await?;
     let z = query.z.unwrap_or(2);
     if z > 10 {
         return Err(ApiError::BadRequest("z must be within 0..=10".to_string()));
@@ -44,9 +49,6 @@ pub async fn tile(
         )));
     }
 
-    let row = crate::doc_index::get_doc(&state.pool, &doc_id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("doc {doc_id} not indexed")))?;
     let epoch = row.epoch as u32;
     let ink_rev = row.ink_rev as u64;
     let content_tag = row.current_hash.chars().take(16).collect::<String>();
@@ -119,38 +121,19 @@ pub async fn load_page(
     doc_id: &str,
     page: u32,
 ) -> Result<crate::pdf::geometry::PageBox, ApiError> {
-    let row: Option<(f64, f64, f64, f64, i64)> = sqlx::query_as(
-        "SELECT x0, y0, x1, y1, rotation FROM pages WHERE doc_id = ?1 AND page_no = ?2",
-    )
-    .bind(doc_id)
-    .bind(page as i64)
-    .fetch_optional(&state.pool)
-    .await?;
-
-    if let Some((x0, y0, x1, y1, rotation)) = row {
-        return Ok(crate::pdf::geometry::PageBox {
-            index: page,
-            object_id: (0, 0),
-            crop: [x0 as f32, y0 as f32, x1 as f32, y1 as f32],
-            rotation: rotation as u16,
-        });
+    let cached = crate::doc_index::pages_for_doc(&state.pool, doc_id).await?;
+    if let Some(found) = cached.into_iter().find(|candidate| candidate.index == page) {
+        return Ok(found);
     }
 
     let doc_row = crate::doc_index::get_doc(&state.pool, doc_id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("doc {doc_id} not indexed")))?;
     let path = std::path::PathBuf::from(&doc_row.path);
-    let pages = tokio::task::spawn_blocking(
-        move || -> Result<Vec<crate::pdf::geometry::PageBox>, ApiError> {
-            let bytes = std::fs::read(&path).map_err(ApiError::from)?;
-            let doc = lopdf::Document::load_mem(&bytes)
-                .map_err(|error| ApiError::BadRequest(format!("pdf parse failed: {error}")))?;
-            crate::pdf::geometry::extract_pages(&doc)
-                .map_err(|error| ApiError::BadRequest(error.to_string()))
-        },
-    )
-    .await
-    .map_err(|error| ApiError::Internal(error.into()))??;
+    let pages = tokio::task::spawn_blocking(move || crate::pdf::source::read(&path))
+        .await
+        .map_err(|error| ApiError::Internal(error.into()))??
+        .pages;
 
     let _ = crate::doc_index::replace_pages(&state.pool, doc_id, &pages).await;
     pages

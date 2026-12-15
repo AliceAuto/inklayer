@@ -2,11 +2,11 @@
 
 > **产品名**：Vessel PDF / `vesselpdf://`（兼容 `inklayer://`）
 > **仓库名**：Vessel PDF
-> **文档状态**：Frozen for Phase 2/3/4 implementation
+> **文档状态**：Phase 2/5 实现（Phase 3/4 的 Web/Tauri 客户端已移除）
 > **协议版本**：`inklayer.v1`（Wire `IK` v1，CRDT schema v1，Appearance `inklayer_v1_*`）
 
-本文档是服务端（Rust）、客户端（TypeScript）、Tauri 壳层的**唯一契约源**。任何实现与本文冲突，以本文为准；
-任何对本文的修改必须先改 `contracts/protocol.json`（机器可读镜像），再同步两侧代码，否则 CI 的 `contracts:check` 失败。
+本文档是服务端（Rust）、Flutter 客户端与 Obsidian 插件的**唯一契约源**。任何实现与本文冲突，以本文为准；
+任何对本文的修改必须先改 `contracts/protocol.json`（机器可读镜像），再同步实现代码，否则 CI 的 `contracts:check` 失败。
 
 ---
 
@@ -14,9 +14,9 @@
 
 | 项 | 值 |
 | --- | --- |
-| 目标读者 | 服务端/客户端/Tauri 实现者、PDF 兼容性测试者、运维 |
+| 目标读者 | 服务端/Flutter 客户端/插件实现者、PDF 兼容性测试者、运维 |
 | 上游约束 | 六大工程铁律（§1.3）不可协商 |
-| 下游产物 | Phase 2 `server/`、Phase 3 `client/`、Phase 4 Tauri 闭环 |
+| 下游产物 | `server/`、`client_flutter/`、`obsidian-plugin/` |
 | 兼容基线 | ISO 32000-1:2008 (PDF 1.7)、ISO 32000-2:2020 (PDF 2.0)、PDF.js (Obsidian 内置)、Acrobat、Preview、SumatraPDF |
 | 机器可读契约 | `contracts/protocol.json` |
 | 决策记录 | `docs/adr/0001..0005` |
@@ -29,7 +29,7 @@
 
 1. **本地文件即真相**：PDF 永远留在用户磁盘（Obsidian vault 附件目录、任意本地目录、SMB 挂载点）。没有私有云、没有账号、没有"上传导入"。
 2. **手写即 PDF**：书写 3–10 秒内，磁盘上的原生 `.pdf` 就带有可被任何外部阅读器渲染的矢量笔迹，无需插件。
-3. **多端实时**：平板/桌面/浏览器通过自部署服务端以 CRDT 合并，断网可写，重连收敛。
+3. **多端实时**：平板/桌面（Windows / Android）通过自部署服务端以 CRDT 合并，断网可写，重连收敛。
 4. **可逆编辑**：单笔擦除、套索移动/删除、撤销重做，全部在 CRDT 层完成，并精确反映到 PDF 注释对象。
 5. **双链闭环**：套索圈选 → 生成 Obsidian 可粘贴的 Markdown 图床双链 → 点击反向唤醒客户端并定位到笔迹区域。
 
@@ -48,25 +48,25 @@
 
 | # | 铁律 | 执行点（模块） | 验收测试 |
 | --- | --- | --- | --- |
-| 1 | Canonical PDF User Space | `client/engine/coord/CoordTransformer.ts`、`server/src/pdf/geometry.rs` | 属性测试：四种 `/Rotate` × 任意 CropBox，`screen→pdf→screen` 往返误差 < 0.01 pt |
+| 1 | Canonical PDF User Space | `client_flutter/lib/src/core/geometry/coord_transformer.dart`、`server/src/pdf/geometry.rs` | 属性测试：四种 `/Rotate` × 任意 CropBox，`screen→pdf→screen` 往返误差 < 0.01 pt |
 | 2 | `/AP` 强制外观流 | `server/src/pdf/appearance.rs` | 黄金 PDF 语料：pdfium 重渲染后笔迹像素覆盖率 > 99%；`/NM` 可枚举 |
 | 3 | Single-Writer + WatcherGuard | `server/src/pdf_baker.rs`、`server/src/watcher_guard.rs` | 自写事件 0 次触发重烘焙；外部覆盖后 3 个防抖周期内恢复全部笔迹 |
 | 4 | Content-Addressed Identity | `server/src/store/doc_index.rs` | 移动/重命名/复制后 `doc_id` 不变；重启后从文件内嵌标记恢复 |
 | 5 | Zero-Bloat + 动态裁剪 | `server/src/render_pool.rs`、`/crop` API | 客户端只拉视口瓦片；`crop` 返回透明 PNG 且包含未烘焙笔迹 |
-| 6 | 双向深链接 | `client/deeplink/*`、`client/src-tauri/*` | 冷启动/热唤醒均落在正确页与 `rect`，动画 1.8 s 后淡出 |
+| 6 | 双向深链接 | `client_flutter/lib/src/app/app_shell.dart`、`contracts/protocol.json` | 冷启动/热唤醒均落在正确页与 `rect`，动画 1.8 s 后淡出 |
 
 ---
 
 ## 2. 系统拓扑
 
 ```
-┌───────────────────────────── 客户端（平板 / 桌面 / Web） ─────────────────────────────┐
-│  React UI                                                                              │
-│   ├─ TriLayerCanvas (base / ink / ui)  ← 确定性轮廓                      │
-│   ├─ CoordTransformer (screen ⇄ PDF user space, /Rotate 归一化)                       │
-│   ├─ SpatialTools (四叉树命中测试 / 套索 / 对象橡皮)                                    │
-│   ├─ SyncManager ── yjs Doc ── y-indexeddb（离线持久化）                               │
-│   └─ DeepLinkRouter ── ViewportFocusAnimator                                          │
+┌───────────────────────────── 客户端（Windows / Android） ─────────────────────────────┐
+│  Flutter UI (client_flutter/)                                                          │
+│   ├─ InkCanvasView / PagePainter（确定性轮廓 + 512px 瓦片）                             │
+│   ├─ CoordTransformer (screen ⇄ PDF user space, /Rotate 归一化)                        │
+│   ├─ InkStore (Rust FFI: yrs CRDT / 离线状态)                                          │
+│   ├─ SyncController (WebSocket + 状态向量 diff)                                        │
+│   └─ 深链接 / 控制面（vesselpdf:// + control WS）                                      │
 └───────────────┬───────────────────────────────────────────────┬───────────────────────┘
                 │ WebSocket  binary frames (IK v1)              │ HTTPS (tiles / crop / manifest)
                 │ CRDT updates + live ink + awareness           │
@@ -233,13 +233,16 @@ CREATE TABLE doc_aliases (            -- 历史路径，便于诊断；不参与
 - 若 `/Info` 位于对象流（ObjStm）中：以顶层对象覆写同对象号（合法，见 §8.4）。
 - 标记缺失的已烘焙文件（例如被第三方工具剥掉 Info）：走 `doc_baselines` 内容哈希 + 用户确认，不做静默合并。
 
-### 4.4 复制与副本策略
+### 4.4 复制与副本策略（单用户按时间覆盖）
 
-同一 `doc_id` 出现在两条路径（Obsidian 同步目录 + 备份）：
+项目面向单用户多设备，不做只读 `replica` 或人工冲突副本；同一 `doc_id` 出现在多条路径（Obsidian Sync/Syncthing 冲突副本、同步目录 + 备份）时按文件修改时间 LWW 覆盖：
 
-- 先索引者为主副本（`primary`），可写。
-- 后索引者为副本（`replica`），只读，`/api/v1/docs/{id}` 返回 `replicas: [...]`，并在 UI 提示。
-- 配置 `replica_policy = ignore | adopt_primary`，默认 `ignore`。禁止两个路径同时烘焙同一 `doc_id`。
+- 比较两份宿主文件的 `mtime`：较新者保持/成为规范路径（`docs.path`），旧副本只记入 `doc_aliases`，不触发第二次烘焙。
+- 1 s 容差吸收文件系统时间戳粒度与同步复制偏差；已有规范文件缺失时直接采用候选文件。
+- vault 扫描遇到较旧的冲突副本会跳过，不移动 `vault_docs` 绑定；较新的副本会接管为规范路径。
+- 托管副本上传执行 `replace` 时，客户端可传 `modified_ms`；服务端将其与 `docs.last_seen_at`（最近一次烘焙/导入时间）比较，超过 2 s 容差的旧版本返回 `superseded: true` 且不覆盖服务端文件，由客户端拉取较新版本。
+
+禁止两个路径同时烘焙同一 `doc_id`。
 
 ---
 
@@ -712,7 +715,7 @@ endstream
 
 **文本注释**：文本使用 `/Subtype /FreeText`，同样带 `/AP` Form XObject 与 `/NM inklayer_v1_<uuidv7>`。`/Contents` 以 UTF-16BE 保存原文；`/AP` 内把宿主字体（`INKLAYER_TEXT_FONT`）的字形轮廓转换为 PDF 路径填充，因此不依赖字体嵌入也能显示中文。代价是文本视觉可读但不可选；复制/搜索依赖阅读器读取 `/Contents`。字形字体缺失时该文本注释跳过烘焙并记录警告。
 
-**轮廓生成**：客户端 `client/src/engine/render/strokeOutline.ts` 与服务端 `server/src/pdf/ink_geom.rs` 使用同一确定性算法（法线偏移 → 端点圆帽 → Douglas-Peucker 0.15 pt 简化），参数冻结在 `INK_GEOM_V1`。单点/极短笔画直接生成圆或胶囊，避免退化轮廓。
+**轮廓生成**：客户端 `client_flutter/lib/src/core/geometry/stroke_outline.dart` 与服务端 `server/src/pdf/ink_geom.rs` 使用同一确定性算法（法线偏移 → 端点圆帽 → Douglas-Peucker 0.15 pt 简化），参数冻结在 `INK_GEOM_V2`。单点/极短笔画直接生成圆或胶囊，避免退化轮廓。
 
 ### 8.4 对象流（ObjStm）与混合 xref
 
@@ -866,9 +869,8 @@ on_fs_event(path, kind):
 | POST | `/api/v1/docs/{doc_id}/flush` | 强制烘焙；`?wait=1` 同步等待 ≤5 s；返回 `{ink_rev, pdf_size, waited_ms}` |
 | POST | `/api/v1/docs/{doc_id}/reindex` | 丢弃缓存，按文件重建索引（隔离恢复用） |
 | GET | `/api/v1/docs/{doc_id}/ws` | WebSocket Upgrade |
-| GET | `/api/v1/events` | SSE：全局 `DOC_EVENT` 流（可选，Web 客户端用于跨标签页同步） |
-| GET | `/api/v1/releases/latest` | 自托管客户端版本清单（`latest.json`，含文件 URL/SHA-256） |
-| GET | `/api/v1/releases/download/{name}` | 下载清单中列出的安装包（Bearer 或 `?token=`） |
+| GET | `/api/v1/releases/{channel}/latest` | 自托管客户端版本清单（`channel=flutter` → `latest-flutter.json`，含文件 URL/SHA-256） |
+| GET | `/api/v1/releases/{channel}/download/{name}` | 下载清单中列出的安装包（Bearer 或 `?token=`） |
 
 **只读原则**：笔画的新增/删除/修改**只能**通过 WS + CRDT。REST 没有任何写笔迹的接口（防止双写路径破坏单点写入）。
 
@@ -966,8 +968,8 @@ URL 带 `?e=<当前 epoch>` 时返回 `Cache-Control: public, max-age=31536000, 
 
 `GET /open?doc=<id>&page=<p>&rect=<x,y,w,h>[&strokes=<csv>]`
 
-- 静态 Web 客户端（Phase 3）解析 query → `DeepLinkRouter`。
-- Tauri 客户端由 `vesselpdf://` 直接交给深链接插件，兼容旧 `inklayer://`，Web 路由仅作为浏览器降级入口。
+- 服务端返回落地页：尝试唤起本地 `vesselpdf://` 处理器，未安装时展示客户端下载入口。
+- 旧静态 Web 客户端已移除；`/open` 只作为浏览器链接到原生客户端的降级入口。
 
 ### 11.9 深链接唤醒与聚焦动画契约（铁律 6）
 
@@ -980,9 +982,10 @@ URL 带 `?e=<当前 epoch>` 时返回 `Cache-Control: public, max-age=31536000, 
 | `rect` | 否 | 4 个有限数，`w,h>0` | C 空间目标区域（pt） |
 | `strokes` | 否 | UUIDv7 列表，≤ 256 个 | 需要额外高亮的笔画 |
 
-**冷启动**：Tauri `deep-link` 插件在 `setup` 前缓存首个 URL；前端挂载后由 `DeepLinkRouter` 消费。
+**冷启动**：Windows 由 argv 传入首个 `vesselpdf://` URL（单实例互斥体 + `WM_COPYDATA` 转发到首实例）；
+Android 由 `VIEW` intent 经 MethodChannel 送入 `AppShell`。文档与视口就绪后由 Flutter 聚焦动画消费。
 `ViewportFocusAnimator` 等待三件事后启动动画：① 文档 manifest 加载完成；② 目标页瓦片首帧可见；
-③ yjs 本地水合完成（或 300 ms 超时，先动画后补全）。
+③ 本地 CRDT 水合完成（或 300 ms 超时，先动画后补全）。
 
 **视口聚焦数学**：
 
@@ -1030,7 +1033,7 @@ URL 带 `?e=<当前 epoch>` 时返回 `Cache-Control: public, max-age=31536000, 
 | F02 | 外部软件全量覆盖保存（Acrobat "另存为"覆盖），注释丢失 | Watcher 签名不匹配 + `inklayer_v1_` 注释数 < Ledger | 磁盘笔迹暂时丢失 | `epoch++` → 重解析 → reconcile 全量补写；`DOC_EVENT(annots_restored)` | 0 | ≤ 3 s + 烘焙 | 无 |
 | F03 | 外部软件增量追加（保留注释） | 签名不匹配，但注释集合一致 | 无 | 仅更新 `expected_sig` 与 `epoch`，不重烘焙 | 0 | 即时 | 无 |
 | F04 | 文件被移动/重命名 | inotify Remove+Create / 轮询 | 无（`doc_id` 由内嵌标记/哈希保持） | 身份解析命中 → 更新 `path`，watcher 重挂 | 0 | ≤ 30 s（轮询） | 无；双链不断 |
-| F05 | 同一 `doc_id` 出现在两条路径（同步副本） | 扫描时哈希/标记冲突 | 有（双写会分叉） | 后到者标 `replica`，只读；`DOC_EVENT(replica_detected)` | 0 | 即时 | 选择主副本策略 |
+| F05 | 同一 `doc_id` 出现在两条路径（同步副本） | 扫描时哈希/标记冲突 + 文件 `mtime` | 无（单用户按时间覆盖） | 较新文件保持/成为规范路径，旧副本只记 `doc_aliases`；vault 绑定不因旧副本移动 | 0 | 即时 | 无 |
 | F06 | 加密 PDF（`/Encrypt`） | 解析 trailer | 不可写 | 隔离 `quarantined: encrypted`；CRDT 保留但不下发烘焙 | 不适用 | — | 解密后手动 reindex |
 | F07 | PDF xref 损坏、无法解析 | `ParseFail` | 无法烘焙 | 隔离；保留 CRDT 快照；提供 `/reindex` 手工入口 | 0（CRDT） | 修复后手动 | 用 qpdf 修复后 reindex |
 | F08 | 已签名 PDF（`/AcroForm /SigFlags`） | 解析时检测 | 签名失效（用户可见） | 默认拒绝写入（配置 `allow_signed_pdf=false`）；开启时先告警再烘焙 | 不适用 | — | 用户决策 |
@@ -1062,7 +1065,7 @@ URL 带 `?e=<当前 epoch>` 时返回 `Cache-Control: public, max-age=31536000, 
 
 - 单一静态 Bearer token（`INKLAYER_TOKEN`，≥ 32 字节随机），常量时间比较。
 - 默认绑定 `127.0.0.1:7801`；对外暴露需显式 `INKLAYER_BIND=0.0.0.0:7801` 并建议置于 TLS 反代（Caddy/Traefik）。
-- CORS：`INKLAYER_ALLOWED_ORIGINS` 逗号分隔；默认允许同源、Tauri 壳 origin（`http://tauri.localhost` / `tauri://localhost`）与本地 Vite（5173）。Web 部署需显式列出前端 origin。
+- CORS：`INKLAYER_ALLOWED_ORIGINS` 逗号分隔，默认不附加任何 Origin；Flutter 原生客户端不受 CORS 限制，只有浏览器/第三方 Web 集成需要显式列出。
 - WS 必须带 token（query 参数，浏览器无法设置 header）。
 
 ### 13.2 文件系统边界
@@ -1129,13 +1132,13 @@ Flutter 客户端在真实采样之后维护一个独立的、仅用于绘制的
 
 | 层 | 内容 | 工具 |
 | --- | --- | --- |
-| 单元 | 坐标四向变换往返；xref 偏移；`/NM` 解析；签名判定表 | Rust `proptest` / Vitest |
+| 单元 | 坐标四向变换往返；xref 偏移；`/NM` 解析；签名判定表 | Rust `proptest` / Dart tests |
 | 黄金字节 | WS 帧、增量 PDF 字节流（`tests/fixtures/*.pdf.sha256`） | `insta` |
 | PDF 兼容 | 增量写后 `lopdf` 重载、pdfium 重渲染、注释枚举；删除后 `/Annots` 无残留 | `pdfium-render` 集成测试 |
 | 自愈 | 模拟外部覆盖（脚本清空 `/Annots` 后写回）→ 触发 reconcile → 注释数恢复 | 集成测试 |
 | 自写抑制 | 烘焙后 2 s 内 watcher 事件数必须为 0 次重烘焙 | 集成测试 |
 | CRDT | 双端离线并发编辑 → 双端 state vector 相等；乱序/重放幂等 | `yrs` 双文档 fuzz |
-| 端到端 | 平板书写 → 磁盘 PDF 在 Obsidian 中显示 → 点击图床双链唤醒 | Playwright + Tauri driver |
+| 端到端 | 平板书写 → 磁盘 PDF 在 Obsidian 中显示 → 点击图床双链唤醒 | Flutter 集成测试 + 手工验收 |
 | 性能 | 上述预算表 | `criterion` + 客户端 benchmark |
 
 测试语料：`server/tests/fixtures/`（线性化 PDF、带 ObjStm+xref stream 的 PDF 1.7、CropBox 偏移页、四种 `/Rotate` 页、10 MB 与 100 MB 大文件、加密 PDF、损坏 xref PDF）。所有语料由脚本生成或来自公开域文档，不提交受版权保护的书籍。
@@ -1217,55 +1220,26 @@ Vessel PDF/
 │  │  ├─ reconcile_selfheal.rs
 │  │  └─ watcher_guard.rs
 │
-├─ client/                             # Phase 3
-│  ├─ package.json
-│  ├─ vite.config.ts
-│  ├─ tsconfig.json                    # extends ../tsconfig.base.json
-│  ├─ index.html
-│  ├─ public/
-│  │  ├─ manifest.webmanifest          # PWA 安装元数据
-│  │  ├─ sw.js                         # 离线 shell 缓存
-│  │  └─ icons/                        # 192/512 图标
-│  ├─ src/
-│  │  ├─ main.tsx
-│  │  ├─ model.ts                      # 笔画模型 + UUIDv7 + 12B 点编码
-│  │  ├─ engine/
-│  │  │  ├─ coord/CoordTransformer.ts  # 铁律 1 唯一出口/入口
-│  │  │  ├─ render/TriLayerCanvas.ts   # base/ink/ui 三层 OffscreenCanvas
-│  │  │  ├─ render/InkRenderer.ts      # 确定性轮廓 + 批绘制
-│  │  │  ├─ spatial/QuadTree.ts        # 命中测试 / 范围查询
-│  │  │  ├─ spatial/SpatialTools.ts    # 橡皮 / 套索 / 移动 / 导出链接
-│  │  │  ├─ gestures.ts                # 双指缩放/平移（旋转感知）
-│  │  │  └─ InkSurface.ts              # 指针管线 / 掌压防误触 / undo
-│  │  ├─ sync/SyncManager.ts           # WS + yjs + indexeddb + 重连
-│  │  ├─ sync/StrokeStore.ts           # strokes/tombstones 视图
-│  │  ├─ sync/frames.ts                # IK v1 编解码（与 contracts 对齐）
-│  │  ├─ pdf/TileSource.ts             # manifest / 视口瓦片 + LRU
-│  │  ├─ deeplink/DeepLinkRouter.ts    # vesselpdf:// + legacy + /open 解析
-│  │  ├─ deeplink/ViewportFocusAnimator.ts
-│  │  ├─ platform/tauri.ts             # 深链接 / 单实例桥
-│  │  ├─ ui/App.tsx                    # 文档选择 / 工具栏 / 状态
-│  │  ├─ styles.css
-│  │  └─ **/*.test.ts                  # vitest（坐标 / 四叉树 / 空间 / 帧）
-│  └─ src-tauri/                       # Phase 4
-│     ├─ Cargo.toml
-│     ├─ build.rs
-│     ├─ tauri.conf.json
-│     ├─ capabilities/default.json
-│     ├─ icons/                        # 由 scripts/gen-icons.py 生成
-│     └─ src/
-│        ├─ main.rs
-│        └─ lib.rs                     # 单实例 + deep-link 转发
+├─ client_flutter/                     # Phase 5（当前唯一客户端）
+│  ├─ lib/src/core/                    # 坐标、手势、轮廓、wire 编解码
+│  ├─ lib/src/sync/                    # WebSocket 会话 + 本地状态文件
+│  ├─ lib/src/render/                  # 512px 瓦片、InkPageModel、PagePainter
+│  ├─ lib/src/viewer/                  # 视口/输入状态机、工具栏、页面栏
+│  ├─ rust/                            # inklayer-ffi：yrs CRDT（cdylib/staticlib）
+│  └─ test/                            # Dart/Flutter 单元与渲染测试
+│
+├─ obsidian-plugin/                    # 刷新本地 PDF + 控制面唤起
 │
 ├─ packages/
-│  └─ protocol/                        # 由 contracts/protocol.json 生成的 TS 类型与常量
+│  └─ protocol/                        # 由 contracts/protocol.json 生成的 TS 常量投影
 │     ├─ package.json
 │     └─ src/index.ts
 │
 ├─ scripts/
-│  ├─ contracts-check.mjs              # 校验两侧常量与 contracts 一致
-│  ├─ gen-fixtures.mjs                 # 生成测试 PDF 语料
-│  └─ dev.ps1                          # 一键起服务端 + 客户端
+│  ├─ contracts-check.mjs              # 校验契约与生成投影一致
+│  ├─ check-version.mjs                # 版本一致性门禁
+│  ├─ publish-flutter-release.mjs      # 发布 latest-flutter.json
+│  └─ verify.mjs                       # 一键工程门禁
 │
 └─ infra/
    ├─ docker-compose.yml               # 自部署编排（服务端 + 卷）
@@ -1274,18 +1248,18 @@ Vessel PDF/
 
 **命名与分层规则**：
 
-- Rust crate 名固定为 `inklayer-server`（`cargo test -p inklayer-server`）；TS 客户端包名固定为 `@inklayer/client`，共享契约包为 `@inklayer/protocol`。
+- Rust crate 名固定为 `inklayer-server`（`cargo test -p inklayer-server`）；共享契约包为 `@inklayer/protocol`。
 - `server/src/pdf/` 是唯一允许拼接 PDF 字节的模块；其他模块只能调用其类型化 API。
-- `client/src/engine/coord/` 是唯一允许 `clientX/clientY/devicePixelRatio` 的模块（ESLint 边界规则）。
-- `contracts/protocol.json` 是唯一允许出现魔法数字的契约文件；两侧代码从它生成或引用常量。
-- 每个 Phase 的产物必须可直接 `cargo test` / `pnpm test` 通过，不依赖未交付的后续 Phase（用桩或 feature flag 隔离）。
+- `client_flutter/lib/src/core/geometry/coord_transformer.dart` 是唯一允许屏幕坐标 ↔ PDF 用户空间换算的模块。
+- `contracts/protocol.json` 是唯一允许出现魔法数字的契约文件；服务端与 Flutter 客户端从它引用常量。
+- 每个交付物的模块必须可直接 `cargo test` / `flutter test` 通过，不依赖未交付的后续 Phase（用桩或 feature flag 隔离）。
 
 ---
 
 ## 16.1 Flutter 原生客户端（Phase 5）
 
-WebView 客户端（`client/`）保留为回退版本；Flutter 客户端（`client_flutter/`）不加载 WebView，
-用平台原生输入/合成路径承载 PDF 与墨迹。
+WebView 客户端（Phase 3/4）已移除。Flutter 客户端（`client_flutter/`）不加载 WebView，
+用平台原生输入/合成路径承载 PDF 与墨迹，是 Windows 与 Android 的唯一客户端实现。
 
 ```
 inkcore/                             # 共享 crate，不依赖 axum/sqlx/tokio
@@ -1307,11 +1281,11 @@ client_flutter/
 - **PDF**：仍由服务端单写入者烘焙；Flutter 只拉瓦片和 manifest，不写本地 PDF。
 - **坐标**：Dart `CoordTransformer` 是唯一 C/D/S 变换入口；FFI 只接收 canonical PDF 点。
 - **离线**：本地 Yjs 全量状态按 `doc_id` 写入 app support 目录，关闭文档不删除；
-  重连用 state-vector diff 合并，避免 Web 版关闭时销毁 IndexedDB 的行为。
+  重连用 state-vector diff 合并。
 - **渲染**：瓦片按 DPR 提升 z；已提交笔画缓存 `Path`，活动笔迹每帧重建轮廓；
   `CustomPaint` 必须 `ClipRect`，高缩放下不得覆盖工具栏。
-- **发布**：Flutter app id `app.inklayer.flutter`，在核心 MVP 验收前不写入
-  `releases/latest.json`，避免与 Tauri 0.2.1 通道混发。
+- **发布**：Flutter app id `app.inklayer.flutter`，通过 `latest-flutter.json` 与
+  `/api/v1/releases/flutter/latest` 发布和检查更新。
 
 ## 17. Phase 交付映射
 
@@ -1319,8 +1293,8 @@ client_flutter/
 | --- | --- | --- |
 | 1（本文） | `ARCHITECTURE.md` + 目录骨架 + `contracts/protocol.json` + ADR | `node scripts/contracts-check.mjs` 通过；文档内无占位符 |
 | 2 | `server/` 全量代码、Dockerfile、compose、测试 | `cargo test` 全绿；集成测试验证增量写、`/NM` 擦除、自愈、自写抑制 |
-| 3 | `client/` 引擎与 UI | `pnpm typecheck`（无 `any`）+ `pnpm test`；手动验收笔迹/橡皮/套索/离线 |
-| 4 | Tauri 配置、单实例、深链接路由与动画 | 冷启动与热唤醒均定位正确；1.8 s 呼吸高亮 |
+| 3–4（归档） | Web/Tauri 客户端 | 已移除，由 Phase 5 取代 |
+| 5 | `client_flutter/` Flutter Windows/Android 客户端 + `obsidian-plugin/` | `flutter analyze` / `flutter test`、Obsidian 测试通过 |
 
 ---
 

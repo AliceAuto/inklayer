@@ -137,6 +137,7 @@ class TextView {
   final String text;
   final PlatformInt64 created;
   final String author;
+  final double rotation;
 
   const TextView({
     required this.id,
@@ -149,6 +150,7 @@ class TextView {
     required this.text,
     required this.created,
     required this.author,
+    required this.rotation,
   });
 
   @override
@@ -162,7 +164,8 @@ class TextView {
       color.hashCode ^
       text.hashCode ^
       created.hashCode ^
-      author.hashCode;
+      author.hashCode ^
+      rotation.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -178,5 +181,6 @@ class TextView {
           color == other.color &&
           text == other.text &&
           created == other.created &&
-          author == other.author;
+          author == other.author &&
+          rotation == other.rotation;
 }

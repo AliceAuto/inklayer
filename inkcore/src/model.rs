@@ -106,6 +106,9 @@ pub struct TextRecord {
     pub text: String,
     pub created_ms: i64,
     pub author: String,
+    /// Object rotation in canonical radians, counter-clockwise around the
+    /// text box centre. Absent in older records, so decode defaults to 0.
+    pub rotation: f32,
 }
 
 impl TextRecord {
@@ -164,6 +167,7 @@ mod tests {
             text: "t".to_string(),
             created_ms: 0,
             author: String::new(),
+            rotation: 0.0,
         };
         text.shift(1.5, 2.5);
         assert_eq!((text.x, text.y), (8.5, 17.5));

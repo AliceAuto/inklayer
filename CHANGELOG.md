@@ -8,7 +8,74 @@
 
 ## [Unreleased]
 
+## [0.4.56] - 2026-12-16
+
 ### Added
+
+- 单用户多端冲突按时间顺序覆盖（LWW）：
+  - 托管副本上传支持 `modified_ms`，服务端与 `last_seen_at` 比较，旧版本返回
+    `superseded: true` 并保留较新版本；Obsidian 插件双向同步在本端与服务端都有修改时，
+    按文件修改时间自动决定上传覆盖或下载覆盖，不再跳过或提示人工合并。
+  - 同一 `doc_id` 出现在多条路径（同步冲突副本）时按文件 `mtime` 选主：较新文件保持/
+    成为规范路径，较旧副本只记入 `doc_aliases`，vault 扫描不会因旧副本移动绑定。
+- 形状智能绘制增强：支持任意角度的旋转矩形与椭圆、菱形/五边形/六边形等
+  3–6 边闭合图形、近水平/垂直直线自动吸附；矩形与椭圆按拟合误差评分选择，
+  箭头增加箭杆直线度校验；高倍放大下绘制的小图形按缩放放宽最小识别尺寸。
+- 图形资产面板与直接变换：可插入直线、箭头、矩形、椭圆、圆、三角形、菱形、
+  五边形、六边形、星形；插入后自动切到套索并选中，支持拖动移动、拖四角以对角
+  为锚点等比缩放、拖上方手柄绕选框中心自由旋转，缩放/旋转复用现有撤销与同步。
+- 文本对象纳入套索与选区变换：框选文本后可整体移动、拖角等比缩放、拖手柄旋转、
+  改色、复制与删除；旋转角写入 `texts` 记录的 `rot` 字段（旧记录缺省为 0），
+  Flutter 渲染、PDF 烘焙与 SVG 导出使用同一角度。
+- 移动端功能对齐：窄屏工具栏新增“页面总览 / 适应页面 / 放大 / 缩小 / 100%”入口；
+  套索与选区拖动可用手指操作（笔/鼠标仍优先，掌压窗口保持不变）；平板新增可持久化的
+  “手指书写”开关，关闭时单指继续平移。
+- Flutter 客户端文档导入：文档库新增“导入 PDF”，复用服务端分块上传
+  `/api/v1/uploads`；Android 注册 `application/pdf` 的 VIEW/SEND intent，
+  从文件管理器或分享面板打开 PDF 会复制到缓存、导入并自动打开。
+- 选区操作新增“复制选区双链”（Markdown 图片 + `vesselpdf://` 深链），
+  与 PC 客户端保持一致。
+- Android 深链补齐 `vesselpdf://` / `inklayer://` 的 `open` 与 `edit` host；
+  原生入口此前只接受 `inklayer` scheme，规范 `vesselpdf://` 链接会被丢弃。
+- 压感灵敏度提升：轮廓压力系数从 `0.4+0.6p` 调整为 `0.2+0.8p`
+  （`INK_GEOM_V2`），默认压感力度 1.35× 并修复力度未从设置恢复的问题；
+  PC/Android/Obsidian 绘制与 PDF 烘焙使用同一曲线。
+- 严格 vault 作用域身份：带嵌入 `InkLayerDocId` 的 PDF 首次进入另一个 vault 时
+  分配新的 vault-scoped `doc_id`，避免两个 vault 共享一个宿主路径和一份 CRDT；
+  同 vault 已绑定的文档保持原身份。
+- 宿主文件缺失只标记 `missing`，扫描保留相对路径和 CRDT；恢复后按原 `doc_id`
+  继续烘焙。
+- 文档库默认资源目录树：首次加载自动选择最近活跃 vault，按 `vault_path`
+  分组；`vault_path` 始终是宿主 vault 相对路径的镜像，`docs.path` 只负责
+  物理定位，不提供与宿主结构脱钩的目录重组。
+- Obsidian 内嵌笔迹编辑器：在原生 PDF 视图上叠加透明 Canvas，支持钢笔/荧光笔/
+  橡皮/颜色/笔宽/撤销，抬笔后经 `POST /api/v1/docs/{id}/strokes` 写入 CRDT。
+  覆盖层与 PDF++ 共存，编辑关闭时完全穿透。
+- 服务端笔迹 HTTP API：`POST /strokes` 追加、`DELETE /strokes/{id}` 墓碑删除、
+  `POST /strokes/{id}/restore` 恢复；同步广播、快照与烘焙复用原有 SyncHub。
+- Obsidian 自定义 URI `obsidian://vesselpdf?path=...&page=N&action=open|send|refresh`
+  与 `obsidian://open?path=...` 的边界说明。
+- 宿主 PDF 路径重绑定：watch-root 扫描不再覆盖 vault 绑定的真实路径；`by-path`
+  发现旧路径时重绑并强制一次烘焙，修复插件/宿主文件不更新的问题。
+- `GET /api/v1/docs/{id}/download` 不再强制烘焙，避免托管客户端
+  “下载 → ink_rev+1 → 再下载”的循环；Windows 覆盖已存在文件时回退为受保护直写。
+
+- Windows 原生湿墨层：透明分层子窗口 + Flutter 视图子类化，支持鼠标/触控笔、
+  历史指针采样、GDI+ 增量绘制，抬笔后按 canonical PDF 坐标回填 CRDT。
+- 原生湿墨开关持久化，Android/Windows 重启后自动恢复；荧光笔使用统一 alpha
+  合成，避免逐段叠加变深。
+- 服务端用户/vault 作用域：`users`、`vaults`、`vault_docs` 表，
+  `X-InkLayer-Vault` 请求头，vault 内扫描与相对路径绑定；新文档在没有嵌入
+  `/InkLayerDocId` 时按 owner + vault + 内容 hash 生成 doc_id，避免多插件互相覆盖。
+- 多用户认证：`users.token_hash` + role，管理员用 `POST /api/v1/users` 发放 token；
+  文档、瓦片、裁剪、编辑会话、控制面连接和请求状态全部按用户隔离。
+- 外用户烘焙副本处理：嵌入 `/InkLayerDocId` 属于其他用户时自动分配新的
+  owner/vault 作用域 ID，不共享他人笔迹历史，下一次烘焙写回新 ID。
+- 离线笔迹包：`GET/POST /api/v1/docs/{id}/state` 导出/合并 Yjs 状态；
+  `strokes?points=1` 返回逐点数据；插件把 CRDT 状态、点数据和 `ink_rev` 写入
+  PDF 同目录的 `<name>.pdf.vessel.json`，支持离线读取与恢复合并。
+- Flutter 文档库增加仓库选择器；Obsidian 插件启动时注册稳定 `vaultId` 并在所有
+  请求携带，托管上传使用 vault 相对路径绑定。
 
 - Obsidian 桌面端大文件流式分块读取上传（Node fs，避免整文件进内存），移动端回退 ArrayBuffer。
 - 分块/可续传上传 API `/api/v1/uploads`（init/status/chunk/complete/abort）；
@@ -22,6 +89,44 @@
 - 短时效 `/edit` 签名链接与 `scripts/create-edit-link.mjs`：没有本地客户端也能从浏览器触发远程编辑。
 - `scripts/backup.mjs` / `backup-verify.mjs` 与备份恢复文档。
 - CI 增加 Windows release 构建与 Android arm64 debug APK 构建。
+
+### Changed
+
+- 客户端布局优化：Flutter 桌面端可收起文档库（保留搜索/筛选状态），窄抽屉把次要操作
+  收进溢出菜单，手机工具坞改为两行，文档栏文件名占满剩余空间；Obsidian 笔迹工具栏
+  支持换行并增加分组分隔。
+
+### Removed
+
+- 移除 Tauri/Web 客户端（`client/`）、其 0.2.1 发布产物与 `latest.json` 更新通道，
+  以及 `scripts/publish-release.mjs`；PC 端仅保留 Flutter Windows 客户端，
+  自托管更新只提供 `latest-flutter.json`。
+
+### Fixed
+
+- Windows 湿墨只在鼠标抬起后出现：原生 layered 子窗口无法可靠合成在 Flutter 的
+  ANGLE swapchain 上方。Windows 改为使用 Flutter active-ink painter，按下即显示
+  逐点湿墨，抬笔再提交 CRDT；Android 原生湿墨层保持不变。
+
+### Performance
+
+- 压感算法重写：固定 `0.6/0.4` 逐点 EMA 换成一欧元自适应低通（按时间常数
+  计算，60/120/240 Hz 手感一致）。白噪声纹波约降 37%，压力阶跃 90% 响应从
+  约 21 ms 降到 4–8 ms（240 Hz），120/60 Hz 提升更大；力度增益改为端点保留的
+  smoothstep 对比，默认 1.35× 不再把 `0–0.13` / `0.87–1` 压成死区；原生湿墨与
+  Flutter 共用同一滤波与曲线，活动笔迹压力分档从 3 档提高到 16 档（Windows
+  原生逐段连续）。
+- Windows 原生湿墨层空闲时隐藏，抬笔立即隐藏，避免 DWM 每帧合成分层窗口；
+  绘制期间 present 合并到约 120 Hz，DIB 仍逐点增量更新。
+- 吞掉 `WM_POINTER(PT_MOUSE)`，避免 Flutter 与原生层对鼠标各起一笔；
+  `commitNativeStroke` 清理残留的 Flutter active 笔迹。
+- tile/crop 复用同一 docs 行做用户权限校验，去掉重复查询；预热瓦片约 2 ms。
+- 同步重连成功后清除旧的连接错误横幅，保存类错误不受影响。
+- 服务端单页渲染增加 8 MP 上限（`MAX_RENDER_PIXELS`），高倍 crop 不再无限放大
+  内存；503 MB 文档压测不再因 16 MP RGBA 缓冲触发 OOM。
+- demo 服务端切换到 Release 构建；页面裁剪从 75–85 ms 降到 20–36 ms。
+- PDF 检查改用 `lopdf::load_filtered` 跳过图像 XObject，内容 hash 只读头/尾窗口；
+  503 MB / 520 页 PDF 的 reindex 约 238 ms，服务端 RSS 从约 438 MB 降到约 77 MB。
 
 ### Planned
 

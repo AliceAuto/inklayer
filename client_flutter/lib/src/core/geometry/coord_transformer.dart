@@ -2,7 +2,7 @@
 ///
 /// Canonical space is unrotated, y-up, origin at the CropBox lower-left corner,
 /// unit = PDF point. Screen space is CSS pixels, y-down, origin at the canvas
-/// top-left. Ported from `client/src/engine/coord/CoordTransformer.ts`.
+/// top-left.
 library;
 
 // The wire/protocol constants in this kernel intentionally mirror the

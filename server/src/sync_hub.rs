@@ -4,11 +4,11 @@
 use crate::crdt::{schema, snapshot};
 use crate::doc_index;
 use crate::pdf::appearance::now_ms;
-use crate::pdf::geometry::{extract_pages, page_box_sig};
+use crate::pdf::geometry::page_box_sig;
+use crate::pdf::source;
 use crate::pdf_baker::{self, BakeInput};
 use crate::watcher_guard::{ObservedSignature, WatcherGuard, WriteClass};
 use dashmap::DashMap;
-use lopdf::Document;
 use sqlx::SqlitePool;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
@@ -44,7 +44,7 @@ pub struct DocMeta {
 
 pub struct DocSlot {
     pub doc_id: String,
-    pub path: PathBuf,
+    path: std::sync::RwLock<PathBuf>,
     pub doc: RwLock<Doc>,
     pub meta: RwLock<DocMeta>,
     pub tx: broadcast::Sender<ServerFrame>,
@@ -63,7 +63,7 @@ impl DocSlot {
     ) -> Self {
         Self {
             doc_id,
-            path,
+            path: std::sync::RwLock::new(path),
             doc: RwLock::new(doc),
             meta: RwLock::new(meta),
             tx,
@@ -71,6 +71,22 @@ impl DocSlot {
             dirty_since_ms: AtomicI64::new(0),
             bake_lock: Mutex::new(()),
         }
+    }
+
+    pub fn path(&self) -> PathBuf {
+        self.path
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Rebind a loaded document to a new host path. The CRDT state is keyed by
+    /// doc_id, so moving the canonical path must not drop history.
+    pub fn set_path(&self, path: PathBuf) {
+        *self
+            .path
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = path;
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<ServerFrame> {
@@ -151,6 +167,17 @@ pub enum HubError {
     Unavailable(String),
 }
 
+impl From<source::PdfSourceError> for HubError {
+    fn from(error: source::PdfSourceError) -> Self {
+        use source::PdfSourceError;
+        match error {
+            PdfSourceError::Io(error) => HubError::Io(error),
+            PdfSourceError::Parse(error) => HubError::Pdf(error),
+            PdfSourceError::Geometry(error) => HubError::Geometry(error),
+        }
+    }
+}
+
 pub struct SyncHub {
     docs: DashMap<String, Arc<DocSlot>>,
     by_path: DashMap<PathBuf, String>,
@@ -163,6 +190,7 @@ pub struct SyncHub {
     /// events for one save; without this, each event would bump `epoch` again.
     external_seen: DashMap<PathBuf, ObservedSignature>,
     max_active_docs: usize,
+    owner_id: String,
 }
 
 struct InflightGuard {
@@ -177,7 +205,12 @@ impl Drop for InflightGuard {
 }
 
 impl SyncHub {
-    pub fn new(pool: SqlitePool, guard: Arc<WatcherGuard>, max_active_docs: usize) -> Arc<Self> {
+    pub fn new(
+        pool: SqlitePool,
+        guard: Arc<WatcherGuard>,
+        max_active_docs: usize,
+        owner_id: String,
+    ) -> Arc<Self> {
         let (bake_tx, bake_rx) = mpsc::unbounded_channel();
         let hub = Arc::new(Self {
             docs: DashMap::new(),
@@ -189,6 +222,7 @@ impl SyncHub {
             inflight: DashMap::new(),
             external_seen: DashMap::new(),
             max_active_docs,
+            owner_id,
         });
         Self::spawn_baker(Arc::downgrade(&hub));
         hub
@@ -257,16 +291,10 @@ impl SyncHub {
         }
         let path = PathBuf::from(&row.path);
         let read_path = path.clone();
-        let (bytes, pages) = tokio::task::spawn_blocking(
-            move || -> Result<(Vec<u8>, Vec<crate::pdf::geometry::PageBox>), HubError> {
-                let bytes = std::fs::read(&read_path)?;
-                let parsed = Document::load_mem(&bytes)?;
-                let pages = extract_pages(&parsed)?;
-                Ok((bytes, pages))
-            },
-        )
-        .await
-        .map_err(|error| HubError::Io(std::io::Error::other(error.to_string())))??;
+        let loaded = tokio::task::spawn_blocking(move || source::read(&read_path))
+            .await
+            .map_err(|error| HubError::Io(std::io::Error::other(error.to_string())))??;
+        let (bytes, pages) = (loaded.bytes, loaded.pages);
 
         let doc = Doc::new();
         if let Some(snapshot_bytes) = snapshot::load_snapshot(&self.pool, doc_id).await? {
@@ -308,7 +336,7 @@ impl SyncHub {
             .docs
             .iter()
             .find(|entry| entry.value().subscriber_count() == 0 && !entry.value().has_pending())
-            .map(|entry| (entry.key().clone(), entry.value().path.clone()));
+            .map(|entry| (entry.key().clone(), entry.value().path()));
         if let Some((doc_id, path)) = victim {
             self.docs.remove(&doc_id);
             self.by_path.remove(&path);
@@ -367,7 +395,7 @@ impl SyncHub {
         );
         let input = BakeInput {
             doc_id: slot.doc_id.clone(),
-            path: slot.path.clone(),
+            path: slot.path(),
             epoch: meta_before.epoch,
             ink_rev: next_rev,
             strokes,
@@ -409,6 +437,24 @@ impl SyncHub {
 
     pub fn trigger_bake(&self, doc_id: &str) {
         let _ = self.bake_tx.send(doc_id.to_string());
+    }
+
+    /// Update a loaded slot's canonical path after `by-path` rebinds a vault
+    /// document. Returns true when the path changed. The caller must schedule a
+    /// forced bake: the new host file may still contain the previous revision.
+    pub fn rebind_path(&self, doc_id: &str, path: &Path) -> bool {
+        let Some(slot) = self.docs.get(doc_id).map(|entry| entry.value().clone()) else {
+            return false;
+        };
+        let old = slot.path();
+        if old == path {
+            return false;
+        }
+        slot.set_path(path.to_path_buf());
+        self.by_path.remove(&old);
+        self.by_path.insert(path.to_path_buf(), doc_id.to_string());
+        slot.bump_dirty();
+        true
     }
 
     /// Announce a newly published client build to every open document session.
@@ -483,7 +529,9 @@ impl SyncHub {
         {
             let max = 2 * 1024 * 1024 * 1024;
             if let Ok(inspected) = doc_index::inspect_file(&canonical, max) {
-                if let Ok(row) = doc_index::upsert_doc(&self.pool, &inspected).await {
+                if let Ok(row) =
+                    doc_index::upsert_doc_scoped(&self.pool, &inspected, &self.owner_id, None).await
+                {
                     tracing::info!(doc_id = %row.doc_id, "indexed new document from watcher");
                 }
             }
@@ -510,18 +558,12 @@ impl SyncHub {
         // Recompute page geometry from the new file state without blocking a
         // Tokio worker on PDF parsing.
         let read_path = path.to_path_buf();
-        let inspected = tokio::task::spawn_blocking(
-            move || -> Option<(Vec<u8>, Vec<crate::pdf::geometry::PageBox>)> {
-                let bytes = std::fs::read(&read_path).ok()?;
-                let doc = Document::load_mem(&bytes).ok()?;
-                let pages = extract_pages(&doc).ok()?;
-                Some((bytes, pages))
-            },
-        )
-        .await
-        .ok()
-        .flatten();
-        if let Some((bytes, pages)) = inspected {
+        let inspected = tokio::task::spawn_blocking(move || source::read(&read_path).ok())
+            .await
+            .ok()
+            .flatten();
+        if let Some(loaded) = inspected {
+            let (bytes, pages) = (loaded.bytes, loaded.pages);
             let sig = page_box_sig(&pages);
             let mut meta = slot.meta.write().await;
             let page_count_changed = meta.page_count as usize != pages.len();
@@ -563,7 +605,7 @@ impl SyncHub {
         let entries: Vec<(String, PathBuf)> = self
             .docs
             .iter()
-            .map(|entry| (entry.key().clone(), entry.value().path.clone()))
+            .map(|entry| (entry.key().clone(), entry.value().path()))
             .collect();
         for (doc_id, path) in entries {
             let Some(last) = self.guard.last_written(&path) else {

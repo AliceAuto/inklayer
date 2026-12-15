@@ -26,13 +26,20 @@ import io.flutter.plugin.common.MethodChannel;
  * events and stylus input outside the canvas are passed through to Flutter.
  */
 public class NativeInkOverlayView extends View {
-    private static final int BUCKETS = 3;
+    // Pressure-space resolution of the wet stroke. The old value of 3 made a
+    // live stroke visibly stepped; 16 is smooth and still only costs one path
+    // per non-empty bucket.
+    private static final int BUCKETS = 16;
     private static final int MAX_POINTS = 8192;
+    // Pressure conditioning, mirrored from the Dart `PressureShaper`.
+    private static final double PRESSURE_MIN_CUTOFF_HZ = 2.0;
+    private static final double PRESSURE_SPEED_GAIN = 2.0;
+    private static final double PRESSURE_SPEED_CUTOFF_HZ = 8.0;
 
     private final MethodChannel channel;
     private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint dotPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Path[] paths = new Path[] {new Path(), new Path(), new Path()};
+    private final Path[] paths = new Path[BUCKETS];
     private final ArrayList<Double> points = new ArrayList<>();
     private final Matrix drawMatrix = new Matrix();
 
@@ -56,6 +63,8 @@ public class NativeInkOverlayView extends View {
     private double firstX = 0, firstY = 0, firstP = 0.5;
     private long downTimeMs = 0;
     private long lastLiveMs = 0;
+    private long lastPressureTickMs = 0;
+    private double pressureSpeed = 0;
     private String strokeId = "";
 
     public NativeInkOverlayView(Context context, MethodChannel channel) {
@@ -65,6 +74,9 @@ public class NativeInkOverlayView extends View {
         setBackgroundColor(Color.TRANSPARENT);
         setFocusable(false);
         setClickable(false);
+        for (int index = 0; index < BUCKETS; index++) {
+            paths[index] = new Path();
+        }
         strokePaint.setStyle(Paint.Style.STROKE);
         strokePaint.setStrokeCap(Paint.Cap.ROUND);
         strokePaint.setStrokeJoin(Paint.Join.ROUND);
@@ -126,6 +138,46 @@ public class NativeInkOverlayView extends View {
         }
         points.clear();
         hasPoint = false;
+        lastPressureTickMs = 0;
+        pressureSpeed = 0;
+    }
+
+    /** Time-based one-euro filter; must match PressureShaper in Dart. */
+    private double filterPressure(double raw, long eventTimeMs) {
+        double value = Double.isFinite(raw) ? Math.max(0.0, Math.min(1.0, raw)) : 0.5;
+        // A device that reports "no pressure" is drawn at the neutral 0.5,
+        // matching the Flutter pointer path.
+        if (!(value > 0)) {
+            value = 0.5;
+        }
+        if (lastPressureTickMs == 0) {
+            lastPressureTickMs = eventTimeMs;
+            pressureSpeed = 0;
+            lastP = value;
+            return value;
+        }
+        final double rawDt = (eventTimeMs - lastPressureTickMs) / 1000.0;
+        lastPressureTickMs = eventTimeMs;
+        final double dt = Math.max(0.001, Math.min(0.064, rawDt));
+        final double derivative = (value - lastP) / dt;
+        final double speedAlpha =
+                1.0 - Math.exp(-2.0 * Math.PI * PRESSURE_SPEED_CUTOFF_HZ * dt);
+        pressureSpeed += speedAlpha * (derivative - pressureSpeed);
+        final double cutoff =
+                PRESSURE_MIN_CUTOFF_HZ + PRESSURE_SPEED_GAIN * Math.abs(pressureSpeed);
+        final double alpha = 1.0 - Math.exp(-2.0 * Math.PI * cutoff * dt);
+        lastP += alpha * (value - lastP);
+        return lastP;
+    }
+
+    /** Gain contrast then curve; must match applyPressureContrast in Dart. */
+    private double shapedPressure(double pressure) {
+        final double p = Math.max(0.0, Math.min(1.0, pressure));
+        final double weight = Math.max(-1.0, Math.min(1.0, pressureGain - 1.0));
+        final double smooth = p * p * (3.0 - 2.0 * p);
+        final double contrasted =
+                Math.max(0.0, Math.min(1.0, p + weight * (smooth - p)));
+        return Math.pow(contrasted, pressureExponent);
     }
 
     private boolean insideCanvas(float x, float y) {
@@ -226,28 +278,15 @@ public class NativeInkOverlayView extends View {
         if (!Double.isFinite(canonicalX) || !Double.isFinite(canonicalY)) {
             return;
         }
-        double p = pressure;
-        if (!(p > 0f) || !Float.isFinite(pressure)) {
-            p = 0.5;
-        }
-        if (p > 1.0) {
-            p = 1.0;
-        }
-        // Match the Flutter pen EMA: 60% previous, 40% new. The stored value
-        // stays raw/curved later in Dart, so pressure curves apply exactly once.
-        if (hasPoint) {
-            p = lastP * 0.6 + p * 0.4;
-        }
-        final double gainedP = Math.max(0.0, Math.min(1.0, 0.5 + (p - 0.5) * pressureGain));
-        final double drawP = Math.pow(gainedP, pressureExponent);
         final int t = (int) Math.max(0, Math.min(65535, eventTimeMs - downTimeMs));
 
         if (!hasPoint) {
             hasPoint = true;
+            final double p = filterPressure(pressure, eventTimeMs);
             firstX = lastX = canonicalX;
             firstY = lastY = canonicalY;
             firstP = lastP = p;
-            lastDrawP = drawP;
+            lastDrawP = shapedPressure(p);
             lastViewX = viewX;
             lastViewY = viewY;
             addFlatPoint(canonicalX, canonicalY, p, t);
@@ -260,6 +299,9 @@ public class NativeInkOverlayView extends View {
         }
         lastViewX = viewX;
         lastViewY = viewY;
+        // Filter only accepted samples, matching the Flutter/Windows paths.
+        final double p = filterPressure(pressure, eventTimeMs);
+        final double drawP = shapedPressure(p);
         final double avgP = (lastDrawP + drawP) * 0.5;
         int bucket = (int) Math.floor(avgP * BUCKETS);
         if (bucket < 0) bucket = 0;
@@ -348,9 +390,8 @@ public class NativeInkOverlayView extends View {
         final int count = points.size() / 4;
         if (count <= 1) {
             dotPaint.setColor(color);
-            final double gained = Math.max(0.0, Math.min(1.0, 0.5 + (firstP - 0.5) * pressureGain));
-            final double curved = Math.pow(gained, pressureExponent);
-            final float radius = width * 0.5f * (0.4f + 0.6f * (float) curved);
+            final double curved = shapedPressure(firstP);
+            final float radius = width * 0.5f * (0.2f + 0.8f * (float) curved);
             canvas.drawCircle((float) firstX, (float) firstY, radius, dotPaint);
         } else {
             strokePaint.setColor(color);
@@ -359,7 +400,7 @@ public class NativeInkOverlayView extends View {
                     continue;
                 }
                 final float pressure = (bucket + 0.5f) / BUCKETS;
-                strokePaint.setStrokeWidth(width * (0.4f + 0.6f * pressure));
+                strokePaint.setStrokeWidth(width * (0.2f + 0.8f * pressure));
                 canvas.drawPath(paths[bucket], strokePaint);
             }
         }

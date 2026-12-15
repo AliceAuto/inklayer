@@ -39,7 +39,6 @@ body:
       label: 影响范围
       options:
         - Flutter 客户端
-        - Tauri / Web 客户端
         - 服务端 / 同步
         - PDF 烘焙 / 注释
         - Obsidian 插件

@@ -8,6 +8,8 @@ import 'dart:ui' as ui;
 import 'package:flutter/widgets.dart';
 
 import '../core/geometry/coord_transformer.dart';
+import '../core/geometry/selection_box.dart';
+import '../core/geometry/text_transform.dart';
 import '../core/model/ink.dart';
 import '../core/model/laser.dart';
 import 'ink_page.dart';
@@ -98,29 +100,54 @@ class PdfBasePainter extends CustomPainter {
     final matrix = transformer.canonicalMatrix();
     final angle = math.atan2(matrix.b, matrix.a);
     for (final text in ink.texts) {
-      final topLeft = transformer.canonicalToScreen(text.x, text.y);
-      final painter = TextPainter(
-        text: TextSpan(
-          text: text.text,
-          style: TextStyle(
-            color: colorFromRgba(text.color),
-            fontSize: math.max(1.0, text.fontSize * scale),
-            height: 1.25,
-          ),
-        ),
-        textDirection: TextDirection.ltr,
-      )..layout(maxWidth: math.max(1.0, text.width * scale));
-      canvas.save();
-      canvas.translate(topLeft.x, topLeft.y);
-      if (angle.abs() > 0.0001) canvas.rotate(angle);
-      painter.paint(canvas, ui.Offset.zero);
-      canvas.restore();
-      painter.dispose();
+      if (ink.hiddenTextIds.contains(text.id)) continue;
+      paintTextAnnotation(
+        canvas,
+        text,
+        transformer: transformer,
+        scale: scale,
+        pageAngle: angle,
+      );
     }
   }
 
   @override
   bool shouldRepaint(covariant PdfBasePainter oldDelegate) => true;
+}
+
+/// Paints one text annotation at the viewport scale. [pageAngle] comes from
+/// the canonical matrix; object rotation is applied around the text anchor so
+/// the stored top-left corner stays meaningful.
+void paintTextAnnotation(
+  ui.Canvas canvas,
+  TextAnnotation text, {
+  required CoordTransformer transformer,
+  required double scale,
+  required double pageAngle,
+  Pt offset = const Pt(0, 0),
+}) {
+  final anchor = transformer.canonicalToScreen(
+    text.x + offset.x,
+    text.y + offset.y,
+  );
+  final painter = TextPainter(
+    text: TextSpan(
+      text: text.text,
+      style: TextStyle(
+        color: colorFromRgba(text.color),
+        fontSize: math.max(1.0, text.fontSize * scale),
+        height: kTextLineHeight,
+      ),
+    ),
+    textDirection: TextDirection.ltr,
+  )..layout(maxWidth: math.max(1.0, text.width * scale));
+  canvas.save();
+  canvas.translate(anchor.x, anchor.y);
+  final rotation = pageAngle - text.rotation;
+  if (rotation.abs() > 0.0001) canvas.rotate(rotation);
+  painter.paint(canvas, ui.Offset.zero);
+  canvas.restore();
+  painter.dispose();
 }
 
 /// Remote live strokes, predicted tail and the active local stroke. This is
@@ -134,8 +161,12 @@ class InkOverlayPainter extends CustomPainter {
     this.eraserRadiusPx = 0,
     this.lassoPoints = const <Pt>[],
     this.selectedIds = const <String>{},
+    this.selectedTextIds = const <String>{},
     this.selectionOffset = const Pt(0, 0),
     this.movingSelection = false,
+    this.selectionPreview = const SelectionPreview(),
+    this.transformingSelection = false,
+    this.selectionBox,
     this.laserTrails = const <LaserTrail>[],
   }) : super(repaint: repaint);
 
@@ -145,16 +176,27 @@ class InkOverlayPainter extends CustomPainter {
   final double eraserRadiusPx;
   final List<Pt> lassoPoints;
   final Set<String> selectedIds;
+  final Set<String> selectedTextIds;
 
   /// Canonical translation applied to selected strokes while dragging.
   final Pt selectionOffset;
   final bool movingSelection;
+
+  /// Full live transform for corner/rotation handle drags. Falls back to
+  /// [selectionOffset] when only [movingSelection] was supplied.
+  final SelectionPreview selectionPreview;
+  final bool transformingSelection;
+  final SelectionBox? selectionBox;
   final List<LaserTrail> laserTrails;
 
   @override
   void paint(ui.Canvas canvas, Size size) {
     final pageRect = _pageRect(transformer);
     final matrix = transformer.canonicalMatrix();
+    final preview = selectionPreview.isIdentity && movingSelection
+        ? SelectionPreview(offset: selectionOffset)
+        : selectionPreview;
+    final previewActive = transformingSelection || movingSelection;
     canvas.save();
     canvas.clipRect(pageRect);
 
@@ -204,17 +246,18 @@ class InkOverlayPainter extends CustomPainter {
             ..color = color,
         );
       } else {
+        // One paint reused across buckets: 16 pressure levels, at most one
+        // draw call per non-empty level.
+        final wetPaint = Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round
+          ..isAntiAlias = true
+          ..color = color;
         for (var bucket = 0; bucket < active.wetBucketCount; bucket += 1) {
-          canvas.drawPath(
-            active.wetPath(bucket),
-            Paint()
-              ..style = PaintingStyle.stroke
-              ..strokeWidth = active.wetWidth(bucket)
-              ..strokeCap = StrokeCap.round
-              ..strokeJoin = StrokeJoin.round
-              ..isAntiAlias = true
-              ..color = color,
-          );
+          if (!active.isWetBucketUsed(bucket)) continue;
+          wetPaint.strokeWidth = active.wetWidth(bucket);
+          canvas.drawPath(active.wetPath(bucket), wetPaint);
         }
       }
       canvas.restore();
@@ -223,8 +266,21 @@ class InkOverlayPainter extends CustomPainter {
     if (selectedIds.isNotEmpty) {
       canvas.save();
       canvas.transform(_affineMatrix(matrix));
-      if (movingSelection) {
-        canvas.translate(selectionOffset.x, selectionOffset.y);
+      if (previewActive) {
+        canvas.translate(preview.offset.x, preview.offset.y);
+        if (preview.rotation != 0) {
+          canvas.translate(preview.rotationCenter.x, preview.rotationCenter.y);
+          canvas.rotate(preview.rotation);
+          canvas.translate(
+            -preview.rotationCenter.x,
+            -preview.rotationCenter.y,
+          );
+        }
+        if (preview.scale != 1) {
+          canvas.translate(preview.scaleAnchor.x, preview.scaleAnchor.y);
+          canvas.scale(preview.scale, preview.scale);
+          canvas.translate(-preview.scaleAnchor.x, -preview.scaleAnchor.y);
+        }
         for (final stroke in ink.strokes) {
           if (selectedIds.contains(stroke.id)) {
             _drawStroke(canvas, stroke, 1);
@@ -242,6 +298,46 @@ class InkOverlayPainter extends CustomPainter {
         }
       }
       canvas.restore();
+    }
+
+    if (selectedTextIds.isNotEmpty) {
+      final pageAngle = math.atan2(matrix.b, matrix.a);
+      final boxFill = Paint()
+        ..style = PaintingStyle.fill
+        ..isAntiAlias = true
+        ..color = const ui.Color(0x332563eb);
+      final boxStroke = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.5
+        ..isAntiAlias = true
+        ..color = const ui.Color(0xcc2563eb);
+      for (final text in ink.texts) {
+        if (!selectedTextIds.contains(text.id)) continue;
+        final displayed = previewActive ? _previewText(text, preview) : text;
+        if (previewActive) {
+          paintTextAnnotation(
+            canvas,
+            displayed,
+            transformer: transformer,
+            scale: transformer.scale,
+            pageAngle: pageAngle,
+          );
+        }
+        final path = ui.Path();
+        final corners = textCorners(displayed).take(4).toList(growable: false);
+        for (var index = 0; index < corners.length; index += 1) {
+          final corner = corners[index];
+          final screen = transformer.canonicalToScreen(corner.x, corner.y);
+          if (index == 0) {
+            path.moveTo(screen.x, screen.y);
+          } else {
+            path.lineTo(screen.x, screen.y);
+          }
+        }
+        path.close();
+        if (!previewActive) canvas.drawPath(path, boxFill);
+        canvas.drawPath(path, boxStroke);
+      }
     }
 
     if (lassoPoints.length > 1) {
@@ -279,6 +375,114 @@ class InkOverlayPainter extends CustomPainter {
       }
     }
     canvas.restore();
+    _drawSelectionFrame(canvas, preview, previewActive);
+  }
+
+  TextAnnotation _previewText(TextAnnotation text, SelectionPreview preview) {
+    var result = text;
+    if (preview.scale != 1) {
+      result = scaleText(
+        result,
+        factor: preview.scale,
+        centerX: preview.scaleAnchor.x,
+        centerY: preview.scaleAnchor.y,
+      );
+    }
+    if (preview.rotation != 0) {
+      result = rotateText(
+        result,
+        radians: preview.rotation,
+        centerX: preview.rotationCenter.x,
+        centerY: preview.rotationCenter.y,
+      );
+    }
+    if (preview.offset.x != 0 || preview.offset.y != 0) {
+      result = translateText(
+        result,
+        dx: preview.offset.x,
+        dy: preview.offset.y,
+      );
+    }
+    return result;
+  }
+
+  /// Draws the selection bounds and the direct-manipulation handles in screen
+  /// space so they keep a constant size at every zoom level. Handles sit
+  /// outside the committed ink so the page clip is intentionally not applied.
+  void _drawSelectionFrame(
+    ui.Canvas canvas,
+    SelectionPreview preview,
+    bool previewActive,
+  ) {
+    final box = selectionBox;
+    if (box == null) return;
+    final applied = previewActive ? preview : const SelectionPreview();
+    final corners = <ui.Offset>[];
+    for (final corner in box.corners) {
+      final mappedCanonical = applied.apply(corner);
+      final mapped = transformer.canonicalToScreen(
+        mappedCanonical.x,
+        mappedCanonical.y,
+      );
+      corners.add(ui.Offset(mapped.x, mapped.y));
+    }
+    final centerCanonical = applied.apply(box.center);
+    final center = transformer.canonicalToScreen(
+      centerCanonical.x,
+      centerCanonical.y,
+    );
+    final outline = ui.Path()..addPolygon(corners, true);
+    canvas.drawPath(
+      outline,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 3.5
+        ..color = const ui.Color(0xccffffff),
+    );
+    canvas.drawPath(
+      outline,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.5
+        ..color = const ui.Color(0xcc2563eb),
+    );
+
+    final fill = Paint()..color = const ui.Color(0xffffffff);
+    final ring = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.5
+      ..color = const ui.Color(0xcc2563eb);
+    for (final corner in corners) {
+      canvas.drawCircle(corner, 5, fill);
+      canvas.drawCircle(corner, 5, ring);
+    }
+
+    final topMid = ui.Offset(
+      (corners[3].dx + corners[2].dx) / 2,
+      (corners[3].dy + corners[2].dy) / 2,
+    );
+    final dx = topMid.dx - center.x;
+    final dy = topMid.dy - center.y;
+    final length = math.sqrt(dx * dx + dy * dy);
+    final handle = length < 1e-6
+        ? ui.Offset(topMid.dx, topMid.dy - 28)
+        : ui.Offset(topMid.dx + dx / length * 28, topMid.dy + dy / length * 28);
+    canvas.drawLine(
+      topMid,
+      handle,
+      Paint()
+        ..strokeWidth = 3.5
+        ..color = const ui.Color(0xccffffff),
+    );
+    canvas.drawLine(
+      topMid,
+      handle,
+      Paint()
+        ..strokeWidth = 1.5
+        ..color = const ui.Color(0xcc2563eb),
+    );
+    canvas.drawCircle(handle, 6, fill);
+    canvas.drawCircle(handle, 6, ring);
   }
 
   void _drawLaser(ui.Canvas canvas, AffineMatrix matrix) {

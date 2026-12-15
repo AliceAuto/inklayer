@@ -57,6 +57,29 @@ bool FlutterWindow::OnCreate() {
 
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
+  ink_overlay_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(),
+          "app.inklayer.flutter/ink_overlay",
+          &flutter::StandardMethodCodec::GetInstance());
+  ink_overlay_ = std::make_unique<NativeInkOverlay>(
+      flutter_controller_->view()->GetNativeWindow(), GetHandle(),
+      ink_overlay_channel_.get());
+  ink_overlay_channel_->SetMethodCallHandler(
+      [this](const flutter::MethodCall<flutter::EncodableValue>& call,
+             std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
+                 result) {
+        if (call.method_name() == "configure") {
+          if (const auto* args =
+                  std::get_if<flutter::EncodableMap>(call.arguments())) {
+            ink_overlay_->Configure(*args);
+          }
+          result->Success();
+        } else {
+          result->NotImplemented();
+        }
+      });
+
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
   });
@@ -92,6 +115,8 @@ void FlutterWindow::BringToFront() {
 }
 
 void FlutterWindow::OnDestroy() {
+  ink_overlay_.reset();
+  ink_overlay_channel_.reset();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }

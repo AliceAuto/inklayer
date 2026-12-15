@@ -9,8 +9,6 @@ dist/
 build/
 coverage/
 target/
-client/src-tauri/target/
-client/src-tauri/gen/
 client_flutter/build/
 client_flutter/windows/flutter/ephemeral/
 client_flutter/android/.gradle/
@@ -31,10 +29,6 @@ client_flutter/android/key.properties
 client_flutter/android/app/debug/
 client_flutter/android/app/profile/
 client_flutter/android/app/release/
-
-# tauri / vite
-.vite/
-*.tsbuildinfo
 
 # locally built release artifacts (published via GitHub Releases / self-hosted channel)
 artifacts/

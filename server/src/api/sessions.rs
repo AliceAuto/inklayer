@@ -4,17 +4,19 @@
 //! client can confirm that `EDIT_END(flush=true)` actually baked the final
 //! strokes and saved a CRDT snapshot.
 
+use crate::auth::AuthUser;
 use crate::crdt::schema;
 use crate::error::ApiError;
 use crate::state::AppState;
-use crate::sync_hub::HubError;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::Json;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
+
+use super::common::{map_hub_error, normalize_doc_id};
 
 #[derive(Debug, Deserialize, Default)]
 pub struct CreateSessionRequest {
@@ -28,16 +30,6 @@ pub struct EndSessionQuery {
     pub flush: Option<u8>,
 }
 
-fn normalize_doc_id(raw: &str) -> Result<String, ApiError> {
-    let value = raw.trim().to_ascii_lowercase();
-    if value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(ApiError::BadRequest(
-            "doc_id must be 64 hexadecimal characters".to_string(),
-        ));
-    }
-    Ok(value)
-}
-
 fn normalize_client_id(raw: Option<&str>) -> String {
     raw.unwrap_or("unknown")
         .trim()
@@ -47,20 +39,16 @@ fn normalize_client_id(raw: Option<&str>) -> String {
         .collect::<String>()
 }
 
-fn map_hub_error(error: HubError) -> ApiError {
-    match error {
-        HubError::NotFound => ApiError::NotFound("document not found".to_string()),
-        HubError::Unavailable(message) => ApiError::Conflict(message),
-        other => ApiError::Internal(anyhow::Error::new(other)),
-    }
-}
-
 pub async fn create(
     State(state): State<Arc<AppState>>,
+    Extension(auth): Extension<AuthUser>,
     Path(doc_id): Path<String>,
     Json(request): Json<CreateSessionRequest>,
 ) -> Result<Json<Value>, ApiError> {
     let doc_id = normalize_doc_id(&doc_id)?;
+    if !state.doc_owned(&auth.user_id, &doc_id).await {
+        return Err(ApiError::NotFound(format!("doc {doc_id} not indexed")));
+    }
     let slot = state.hub.open_doc(&doc_id).await.map_err(map_hub_error)?;
     let client_id = normalize_client_id(request.client_id.as_deref());
     let session = state.sessions.create(&doc_id, &client_id);
@@ -91,9 +79,13 @@ pub async fn create(
 
 pub async fn list(
     State(state): State<Arc<AppState>>,
+    Extension(auth): Extension<AuthUser>,
     Path(doc_id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     let doc_id = normalize_doc_id(&doc_id)?;
+    if !state.doc_owned(&auth.user_id, &doc_id).await {
+        return Err(ApiError::NotFound(format!("doc {doc_id} not indexed")));
+    }
     let sessions = state
         .sessions
         .for_doc(&doc_id, crate::sessions::SESSION_TTL)
@@ -111,12 +103,18 @@ pub async fn list(
 
 pub async fn heartbeat(
     State(state): State<Arc<AppState>>,
+    Extension(auth): Extension<AuthUser>,
     Path(session_id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     let session = state
         .sessions
         .touch(&session_id)
         .ok_or_else(|| ApiError::NotFound("edit session is missing or expired".to_string()))?;
+    if !state.doc_owned(&auth.user_id, &session.doc_id).await {
+        return Err(ApiError::NotFound(
+            "edit session is missing or expired".to_string(),
+        ));
+    }
     Ok(Json(json!({
         "session_id": session.session_id,
         "doc_id": session.doc_id,
@@ -127,6 +125,7 @@ pub async fn heartbeat(
 
 pub async fn end(
     State(state): State<Arc<AppState>>,
+    Extension(auth): Extension<AuthUser>,
     Path(session_id): Path<String>,
     Query(query): Query<EndSessionQuery>,
 ) -> Result<Json<Value>, ApiError> {
@@ -134,6 +133,11 @@ pub async fn end(
         .sessions
         .get(&session_id)
         .ok_or_else(|| ApiError::NotFound("edit session is missing or expired".to_string()))?;
+    if !state.doc_owned(&auth.user_id, &session.doc_id).await {
+        return Err(ApiError::NotFound(
+            "edit session is missing or expired".to_string(),
+        ));
+    }
     let flush = query.flush.unwrap_or(1) != 0;
     let meta = if flush {
         Some(

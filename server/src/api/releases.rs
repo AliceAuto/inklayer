@@ -1,10 +1,8 @@
-//! Self-hosted client release channels.
+//! Self-hosted client release channel.
 //!
-//! `latest.json` is the desktop/Tauri channel; `latest-flutter.json` is the
-//! native Flutter client channel. Keeping them separate prevents a Tauri
-//! client from offering a Flutter installer (and vice versa). Clients poll the
-//! matching `/latest` endpoint and the server also announces changes over the
-//! document WebSocket.
+//! The Flutter client reads `latest-flutter.json` from the configured releases
+//! directory through `/api/v1/releases/flutter/latest`. The server also
+//! announces version changes over the document WebSocket.
 
 use crate::config::Config;
 use axum::body::Body;
@@ -43,7 +41,6 @@ pub struct ReleaseManifest {
 
 fn channel_manifest_name(channel: &str) -> Option<&'static str> {
     match channel {
-        "desktop" | "tauri" => Some("latest.json"),
         "flutter" => Some("latest-flutter.json"),
         _ => None,
     }
@@ -54,18 +51,10 @@ pub fn manifest_path_for(config: &Config, channel: &str) -> Option<PathBuf> {
     config.releases_dir.as_ref().map(|dir| dir.join(name))
 }
 
-pub fn manifest_path(config: &Config) -> Option<PathBuf> {
-    manifest_path_for(config, "desktop")
-}
-
 pub async fn load_manifest_for(config: &Config, channel: &str) -> Option<ReleaseManifest> {
     let path = manifest_path_for(config, channel)?;
     let bytes = tokio::fs::read(path).await.ok()?;
     serde_json::from_slice(&bytes).ok()
-}
-
-pub async fn load_manifest(config: &Config) -> Option<ReleaseManifest> {
-    load_manifest_for(config, "desktop").await
 }
 
 /// Called by the WS handshake and by the release watcher.
@@ -73,10 +62,6 @@ pub async fn latest_version_for(config: &Config, channel: &str) -> Option<String
     load_manifest_for(config, channel)
         .await
         .map(|manifest| manifest.version)
-}
-
-pub async fn latest_version(config: &Config) -> Option<String> {
-    latest_version_for(config, "desktop").await
 }
 
 async fn latest_impl(
@@ -90,11 +75,7 @@ async fn latest_impl(
         .files
         .iter()
         .map(|file| {
-            let url = if channel == "desktop" {
-                format!("/api/v1/releases/download/{}", file.name)
-            } else {
-                format!("/api/v1/releases/{channel}/download/{}", file.name)
-            };
+            let url = format!("/api/v1/releases/{channel}/download/{}", file.name);
             json!({
                 "platform": file.platform,
                 "kind": file.kind,
@@ -113,12 +94,6 @@ async fn latest_impl(
         "channel": channel,
         "files": files,
     })))
-}
-
-pub async fn latest(
-    State(state): State<Arc<AppState>>,
-) -> Result<Json<Value>, crate::error::ApiError> {
-    latest_impl(&state, "desktop").await
 }
 
 pub async fn latest_channel(
@@ -198,13 +173,6 @@ async fn download_impl(
         .map_err(|error| crate::error::ApiError::Internal(error.into()))
 }
 
-pub async fn download(
-    State(state): State<Arc<AppState>>,
-    Path(name): Path<String>,
-) -> Result<Response, crate::error::ApiError> {
-    download_impl(&state, "desktop", &name).await
-}
-
 pub async fn download_channel(
     State(state): State<Arc<AppState>>,
     Path((channel, name)): Path<(String, String)>,
@@ -228,12 +196,12 @@ mod tests {
     }
 
     #[test]
-    fn channels_use_separate_manifests() {
-        assert_eq!(channel_manifest_name("desktop"), Some("latest.json"));
+    fn channels_use_the_flutter_manifest() {
         assert_eq!(
             channel_manifest_name("flutter"),
             Some("latest-flutter.json")
         );
+        assert_eq!(channel_manifest_name("desktop"), None);
         assert_eq!(channel_manifest_name("unknown"), None);
     }
 }

@@ -19,7 +19,7 @@ pub struct OpenQuery {
 }
 
 fn valid_doc(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+    crate::doc_index::normalize_doc_id(value).is_some()
 }
 
 fn valid_target(value: &str) -> bool {

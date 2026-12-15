@@ -1,7 +1,7 @@
 # 客户端构建与发布
 
 Flutter 客户端位于 `client_flutter/`，通过 `flutter_rust_bridge` 调用
-`inkcore` 的 Rust CRDT 实现。Tauri/Web 回退客户端位于 `client/`。
+`inkcore` 的 Rust CRDT 实现。
 
 ## 工具链
 
@@ -9,7 +9,7 @@ Flutter 客户端位于 `client_flutter/`，通过 `flutter_rust_bridge` 调用
 | --- | --- |
 | Flutter | 3.50.2（stable，Dart 3.14.2） |
 | Rust | 1.100.1（`rust-toolchain.toml` 固定） |
-| Node.js | 20+（仓库脚本与 Tauri 客户端） |
+| Node.js | 20+（仓库脚本与 Obsidian 测试） |
 | Windows | Visual Studio 2022 + Desktop development with C++ |
 | Android | SDK 36、NDK 27、JDK 17 |
 
@@ -27,7 +27,7 @@ cd client_flutter
 flutter pub get
 flutter analyze
 flutter test
-flutter build windows --release
+flutter build windows --release --dart-define=APP_VERSION=0.4.56
 ```
 
 产物：
@@ -39,8 +39,8 @@ build/windows/x64/runner/Release/
 生成 NSIS 安装包（需要 `makensis`）：
 
 ```bash
-powershell -ExecutionPolicy Bypass -File ../scripts/build-flutter-installer.ps1 -Version 0.4.54
-# artifacts/VesselPDF_0.4.54_x64-setup.exe
+powershell -ExecutionPolicy Bypass -File ../scripts/build-flutter-installer.ps1 -Version 0.4.56
+# artifacts/VesselPDF_0.4.56_x64-setup.exe
 ```
 
 安装包会注册 `vesselpdf://` 与兼容的 `inklayer://` 协议、开始菜单/桌面快捷方式和卸载项，安装到当前用户目录。
@@ -52,12 +52,18 @@ export ANDROID_HOME=/path/to/Android/Sdk
 export NDK_HOME="$ANDROID_HOME/ndk/27.0.12077973"
 
 cd client_flutter
-flutter build apk --release --target-platform android-arm64
+flutter build apk --release --target-platform android-arm64 --dart-define=APP_VERSION=0.4.56
 # build/app/outputs/flutter-apk/app-release.apk
 ```
 
 `rust/rust-toolchain.toml` 已声明 Android 与 Windows 的 Rust target；
 首次构建时 rustup 会自动安装。
+从 debug/热重载切到 release 构建时，若报
+`程序包 dev.flutter.plugins.integration_test 不存在`，先删除生成文件
+`android/app/src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java`
+（或执行 `flutter clean`）再重建：IDE 的 debug 构建会把 `integration_test`
+写进该注册文件，而 release 变体里没有这个插件。
+
 
 ### 签名
 
@@ -116,8 +122,8 @@ dart format lib/src/rust
 
 ## 版本与发布
 
-版本号以 `client_flutter/pubspec.yaml` 为准，例如 `0.4.54+64`
-（`versionName=0.4.54`，`versionCode=64`）。发版前同步：
+版本号以 `client_flutter/pubspec.yaml` 为准，例如 `0.4.56+66`
+（`versionName=0.4.56`，`versionCode=66`）。发版前同步：
 
 1. `client_flutter/pubspec.yaml` 的 `version`；
 2. `client_flutter/lib/src/platform/updates.dart` 的 `defaultValue`；
@@ -125,28 +131,19 @@ dart format lib/src/rust
 4. `client_flutter/rust/Cargo.toml`（建议与客户端一致）；
 5. 运行 `npm run check:version`。
 
+发布构建必须显式传 `--dart-define=APP_VERSION=<version>`。`updates.dart` 里的
+`defaultValue` 只是开发回退值：0.4.55 的 APK 安装包版本号是 0.4.55，但应用内
+`APP_VERSION` 仍是 0.4.54，状态栏和更新比较都会读到旧值。
+
 构建后发布自托管通道：
 
 ```bash
-node scripts/publish-flutter-release.mjs 0.4.54 --notes "修复 ..."
+node scripts/publish-flutter-release.mjs 0.4.56 --notes "修复 ..."
 ```
 
-脚本把安装包/APK 复制到 `releases/` 并生成 `latest-flutter.json`（含 SHA-256）。
+脚本把**与目标版本同名**的安装包/APK 从 `artifacts/` 复制到 `releases/`，并生成
+`latest-flutter.json`（含 SHA-256）；旧版本产物不会被改名冒充新版本。服务端从
+`INKLAYER_RELEASES_DIR/latest-flutter.json` 读取该通道，客户端请求
+`/api/v1/releases/flutter/latest`，所以发布后还需要确保服务端的 `releases_dir`
+指向这个目录（或同步部署文件）。
 `releases/` 与 `artifacts/` 默认不提交；GitHub Release 与自托管通道是两条独立路径。
-
-## Tauri / Web 回退客户端
-
-```bash
-cd client
-npm install
-npm run typecheck
-npm test
-npm run build
-
-# 桌面壳
-cargo run --manifest-path client/src-tauri/Cargo.toml
-npx tauri build --bundles nsis
-```
-
-Tauri 版本当前为 0.2.1，适合作为 WebView 回退或协议对照实现；新产品功能以 Flutter
-客户端为主。

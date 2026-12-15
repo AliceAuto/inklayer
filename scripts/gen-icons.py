@@ -10,26 +10,13 @@ Outputs
   scripts/icons-src/app-icon-bg.png       full-bleed background (Android adaptive)
   scripts/icons-src/app-icon-fg.png       transparent foreground (Android adaptive)
   scripts/icons-src/app-icon-mono.png     single-colour silhouette (themed icons)
-  scripts/icons-src/icon-manifest.json    manifest consumed by `npx tauri icon`
-  client/public/icons/icon-192.png        PWA
-  client/public/icons/icon-512.png        PWA
-  client/public/icons/icon-maskable-512.png
-  client/public/icons/apple-touch-icon.png
-  client/public/favicon.svg               vector brand mark
   client_flutter/assets/brand/app_icon.png  in-app title/connect logo
-
-Then run, from `client/`:
-
-    npx tauri icon ../scripts/icons-src/icon-manifest.json
-
-which writes the desktop icon set (PNG/ICO/ICNS) and the Android mipmaps.
 
 Requires Pillow + numpy. Run from anywhere:  python scripts/gen-icons.py
 """
 
 from __future__ import annotations
 
-import json
 import math
 from pathlib import Path
 
@@ -38,10 +25,9 @@ from PIL import Image, ImageDraw, ImageFilter
 
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "scripts" / "icons-src"
-PUBLIC_ICONS = ROOT / "client" / "public" / "icons"
 FLUTTER_ASSETS = ROOT / "client_flutter" / "assets" / "brand"
 
-# Palette (matches client/src/styles.css).
+# Palette (matches the Flutter brand scheme).
 INK_TOP = (11, 19, 43)  # #0B132B
 INK_BOTTOM = (30, 64, 175)  # #1E40AF
 GLOW = (96, 165, 250)  # #60A5FA
@@ -251,31 +237,8 @@ def compose(size: int, mode: str = "app") -> Image.Image:
     return canvas.resize((size, size), Image.LANCZOS)
 
 
-FAVICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Vessel PDF">
-  <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#0B132B"/>
-      <stop offset="1" stop-color="#1E40AF"/>
-    </linearGradient>
-    <linearGradient id="ink" x1="0" y1="1" x2="1" y2="0">
-      <stop offset="0" stop-color="#2563EB"/>
-      <stop offset="1" stop-color="#60A5FA"/>
-    </linearGradient>
-  </defs>
-  <rect width="64" height="64" rx="15" fill="url(#bg)"/>
-  <rect x="14.3" y="10" width="28.2" height="36.5" rx="2.4" fill="#93C5FD" opacity="0.36"/>
-  <path d="M18.2 13.8h21.1l7.4 7.4v27.6a2.3 2.3 0 0 1-2.3 2.3H18.2a2.3 2.3 0 0 1-2.3-2.3V16.1a2.3 2.3 0 0 1 2.3-2.3z" fill="#fff"/>
-  <path d="M39.3 13.8l7.4 7.4h-7.4z" fill="#C7D2FE"/>
-  <path d="M21.4 22.1h11.2M21.4 25.4h8.2" stroke="#CBD5E1" stroke-width="1" stroke-linecap="round"/>
-  <path d="M21 38.7l21.4-5.7" stroke="#FFD400" stroke-width="6.2" stroke-linecap="round" opacity="0.66"/>
-  <path d="M11.8 46.4C24.3 57.6 35.2 16 52.8 20.8" fill="none" stroke="url(#ink)" stroke-width="5.2" stroke-linecap="round"/>
-</svg>
-"""
-
-
 def main() -> None:
     SRC.mkdir(parents=True, exist_ok=True)
-    PUBLIC_ICONS.mkdir(parents=True, exist_ok=True)
     FLUTTER_ASSETS.mkdir(parents=True, exist_ok=True)
 
     compose(1024, "app").save(SRC / "app-icon.png")
@@ -283,35 +246,11 @@ def main() -> None:
     compose(1024, "foreground").save(SRC / "app-icon-fg.png")
     compose(1024, "mono").save(SRC / "app-icon-mono.png")
 
-    manifest = {
-        "default": "app-icon.png",
-        "bg_color": "#0B132B",
-        "android_bg": "app-icon-bg.png",
-        "android_fg": "app-icon-fg.png",
-        "android_fg_scale": 100,
-        "android_monochrome": "app-icon-mono.png",
-    }
-    (SRC / "icon-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-
-    compose(192, "app").save(PUBLIC_ICONS / "icon-192.png")
-    compose(512, "app").save(PUBLIC_ICONS / "icon-512.png")
-    compose(512, "maskable").save(PUBLIC_ICONS / "icon-maskable-512.png")
-    compose(180, "app").save(PUBLIC_ICONS / "apple-touch-icon.png")
     compose(256, "app").save(FLUTTER_ASSETS / "app_icon.png")
-    (ROOT / "client" / "public" / "favicon.svg").write_text(FAVICON_SVG, encoding="utf-8")
 
-    # Extra desktop sizes that `tauri icon` does not emit; keeps the folder free
-    # of stale artwork from an older design.
-    tauri_icons = ROOT / "client" / "src-tauri" / "icons"
-    if tauri_icons.is_dir():
-        for size in (16, 48, 256, 512, 1024):
-            compose(size, "app").save(tauri_icons / f"{size}x{size}.png")
-
-    written = sorted(path.name for path in SRC.iterdir()) + sorted(
-        path.name for path in PUBLIC_ICONS.iterdir()
-    )
+    written = sorted(path.name for path in SRC.iterdir())
     print("wrote:", ", ".join(written))
-    print("next: cd client && npx tauri icon ../scripts/icons-src/icon-manifest.json")
+    print(f"wrote: {FLUTTER_ASSETS / 'app_icon.png'}")
 
 
 if __name__ == "__main__":

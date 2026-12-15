@@ -145,6 +145,7 @@ pub fn text_to_any(record: &TextRecord) -> Any {
     map.insert("color".to_string(), Any::Number(record.color_rgba as f64));
     map.insert("text".to_string(), Any::String(record.text.as_str().into()));
     map.insert("created".to_string(), Any::Number(record.created_ms as f64));
+    map.insert("rot".to_string(), Any::Number(record.rotation as f64));
     map.insert(
         "author".to_string(),
         Any::String(record.author.as_str().into()),
@@ -174,6 +175,7 @@ pub fn decode_text(id: &str, value: &Value) -> Option<TextRecord> {
             Any::String(value) => value.to_string(),
             _ => String::new(),
         },
+        rotation: map.get("rot").and_then(number).unwrap_or(0.0) as f32,
     })
 }
 
@@ -355,14 +357,45 @@ mod tests {
             text: "编辑后 v5\nsecond line".to_string(),
             created_ms: 1_796_947_200_000,
             author: "tester".to_string(),
+            rotation: 0.5,
         };
         insert_text(&doc, &record);
         let texts = read_live_texts(&doc);
         assert_eq!(texts.len(), 1);
         assert_eq!(texts[0].text, record.text);
         assert_eq!(texts[0].page, 2);
+        assert!((texts[0].rotation - 0.5).abs() < 1e-6);
         mark_tombstone(&doc, &record.id);
         assert!(read_live_texts(&doc).is_empty());
+    }
+
+    #[test]
+    fn legacy_text_without_rotation_decodes_to_zero() {
+        let record = TextRecord {
+            id: "aaaaaaaa-0000-7000-8000-0000000000ab".to_string(),
+            page: 1,
+            x: 1.0,
+            y: 2.0,
+            width_pt: 30.0,
+            font_size: 12.0,
+            color_rgba: 0,
+            text: "legacy".to_string(),
+            created_ms: 0,
+            author: "tester".to_string(),
+            rotation: 0.0,
+        };
+        let Any::Map(map) = text_to_any(&record) else {
+            panic!("expected an Any::Map");
+        };
+        let mut legacy = (*map).clone();
+        legacy.remove("rot");
+        let decoded = decode_text(
+            &record.id,
+            &Value::Any(Any::Map(Arc::new(legacy))),
+        )
+        .expect("legacy text should decode");
+        assert_eq!(decoded.rotation, 0.0);
+        assert_eq!(decoded.text, "legacy");
     }
 
     #[test]

@@ -158,3 +158,104 @@
   不再等第一次 manifest/tile 时重新解析整份 PDF。
 - 新导入 5 页 PDF 后第一次 manifest 从“读整份 PDF + lopdf 解析”变成 **2.5 ms**。
 - 500 MB / 520 页首次清单同样不再需要 295 ms 冷解析（解析成本前移到导入时的 inspect）。
+
+## 第六轮：交互卡顿定位与修复（2026-12-15）
+
+> 后续修正：Windows 原生 layered 覆盖层因与 ANGLE swapchain 的合成顺序不可靠，
+> 已停止使用；PC 改走 Flutter active-ink painter。下面关于 Windows overlay 的
+> 隐藏/present 优化保留为实现记录，Android 原生层仍适用。
+
+现象：Windows 客户端书写/平移时明显卡顿，控制台持续输出 `control connect failed`，
+同步错误横幅在重连成功后仍不消失。
+
+定位与修复：
+
+1. **Debug 构建不是性能验收环境**
+   - 之前运行的是 `build/windows/x64/runner/Debug`（JIT、断言、无 AOT）。
+   - 同一份代码的 Release 构建交互明显更稳；性能数字统一用 Release 记录。
+2. **原生湿墨层空闲时仍然可见**
+   - 全画布 `WS_EX_LAYERED` 子窗口会让 DWM 每帧额外合成一层；即使没有笔迹也在付成本。
+   - 改为仅在笔按下到抬笔期间显示，`BeginStroke` 显示、`ClearStroke`/抬笔立即隐藏。
+3. **每个采样都上传 layered window**
+   - DIB 仍逐点增量绘制，但 present 合并到约 8 ms（≈120 Hz）；
+     240 Hz 笔不会产生 240 次全 dirty-region 合成。
+4. **tile/crop 重复查询文档行**
+   - 多用户权限检查原来额外执行一次 `get_doc`；现在复用后续渲染所需的同一行。
+   - 预热 tile 从 3–4 ms 降到约 2 ms。
+5. **同步错误横幅不清理**
+   - `onError` 记录同步错误；`SyncStatus.live` 时只在错误仍是该同步错误时清除，
+     保存/撤销等其他错误保留。
+6. **鼠标双路径**
+   - Windows 会同时发送 `WM_POINTER(PT_MOUSE)` 与 `WM_LBUTTON*`；原生层吞掉前者，
+     避免 Flutter 与原生层各起一笔、导致提交被 `_active` 丢弃。
+   - `commitNativeStroke` 额外清理 stale Flutter active 笔迹，保证原生笔迹落库。
+7. **文档库首屏请求**
+   - vault 列表请求失败时静默回退到“全部仓库”，不阻塞文档列表。
+
+1 kHz 鼠标输入压测（Release，3000 次 SetCursorPos + 1 ms sleep）：
+
+| 指标 | 结果 |
+| --- | --- |
+| 输入循环耗时 | 3.07 s（约 1 kHz） |
+| 客户端 CPU | 约 0.3%（20 逻辑核） |
+| 去重后提交点数 | 181 |
+| 提交结果 | 本地 CRDT 成功；WS 重连后服务端同步可见 |
+
+结论：卡顿不是 CRDT/渲染主路径，而是 Debug 构建 + 常驻 layered overlay + 每次采样
+present 的合成开销；修复后 Release 下空闲 CPU 为 0%。Release 客户端 + Release 服务端
+用 15 点短笔迹复测：抬笔后服务端 `strokes +1`，overlay 立即隐藏。
+
+仍待处理：
+
+- 服务端 demo 仍使用 Debug 二进制；Release 服务端渲染会更快，压测数字需用同构建对比；
+- 503 MB 文档在高倍 crop/瓦片请求下仍可能触发 debug 服务端 OOM，需要限制单次渲染像素或
+  用子进程池隔离；
+- Obsidian PDF 视图内的 overlay 编辑器尚未实现，不影响当前 Flutter 客户端性能。
+
+### Release 服务端对照（同机、同一 SQLite/PDF）
+
+| 操作 | Debug 服务端 | Release 服务端 |
+| --- | --- | --- |
+| 预热瓦片 | 2–4 ms | 1.3–2 ms |
+| 页面裁剪（小图） | 75–85 ms | 20–36 ms |
+| 全页 6× 裁剪（触顶 8 MP） | 可能 OOM | 195 ms，1.0 MB WebP |
+| 空闲工作集 | 约 38 MB | 约 65 MB（含 pdfium/缓存） |
+
+新增保护：单页渲染总量上限 **8 MP**（`MAX_RENDER_PIXELS`），在 4096 单边上限之外
+再限制 `width × height`；503 MB 文档的高倍 crop 不再申请 16 MP RGBA 缓冲。
+本机 demo 已切换到 `target/release/inklayer-server.exe`，Debug 仅用于日志/断点。
+
+## 第七轮：503 MB PDF 成本复核（2026-12-15）
+
+测试文件不是普通文档：520 页，每页一张约 1 MB 的噪声 JPEG，总计 503 MB；
+噪声图片几乎不可压缩，因此每一页的瓦片/缩略图都必须真实解码。
+
+Release 客户端 + Release 服务端实测：
+
+| 操作 | 结果 |
+| --- | --- |
+| 点击打开到页面出现 | 约 719 ms（含 CUA 采样开销） |
+| manifest（520 页） | 18 ms，77 KB |
+| 冷瓦片（第 1 页） | 23 ms |
+| 后续页面瓦片 | 20–46 ms，约 671 KB/瓦片（噪声 WebP） |
+| 页面缩略图（0.22×） | 19–48 ms，约 77 KB |
+| 服务端 RSS（加载/渲染数页后） | 约 77 MB |
+| 旧 Debug + 未过滤 inspect 对照 | 约 438 MB |
+| `reindex`（整份 503 MB 检查） | 238 ms |
+
+关键改动：
+
+- `inspect_file` 改用 `Document::load_filtered`，解析时丢弃 `/Subtype /Image` 的
+  XObject；页框和 `/Info /InkLayerDocId` 不需要图像。以前 `load_mem` 会同时持有
+  503 MB 原始 buffer 和整份图像对象图，峰值接近 1 GB。
+- 内容 hash 改为只读文件头/尾 64 KiB + 长度，不再为 hash 复制整份 503 MB。
+- 渲染仍有 8 MP 单页上限；pdfium 按需解码页面，Release 服务端 RSS 保持在几十 MB，
+  不再像 debug 构建那样把工作集推到数百 MB。
+- 客户端从不下载整本 PDF：打开只请求 manifest + 当前页瓦片；页面总览只请求可见页。
+
+剩余成本是数据本身决定的：
+
+- 520 页全量冷缩略图约 520 × 20–48 ms ≈ 10–25 s；已经访问过的页命中持久缩略图缓存
+  只需 2–4 ms。页面总览滚动时仍会按可见页请求缩略图，不会一次拉 520 张。
+- 每个 503 MB 文件的首次导入仍要完整读盘/上传 503 MB，这是 I/O 下限；
+  导入后的 manifest/瓦片走 SQLite 页框缓存和 pdfium 文档缓存。

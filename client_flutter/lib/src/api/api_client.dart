@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
@@ -16,6 +17,19 @@ class ApiException implements Exception {
 
   @override
   String toString() => message;
+}
+
+/// Document created by a managed PDF import.
+class ImportedDoc {
+  const ImportedDoc({
+    required this.docId,
+    required this.path,
+    required this.pageCount,
+  });
+
+  final String docId;
+  final String path;
+  final int pageCount;
 }
 
 /// One explicit edit-session lease returned by the engine.
@@ -106,6 +120,13 @@ class ApiClient {
     if (token.isNotEmpty) 'Authorization': 'Bearer $token',
   };
 
+  Map<String, String> _headersForVault(String? vaultId, {bool json = false}) =>
+      {
+        ..._headers,
+        if (json) 'Content-Type': 'application/json',
+        if (vaultId != null && vaultId.isNotEmpty) 'X-InkLayer-Vault': vaultId,
+      };
+
   Uri _uri(String path, [Map<String, String>? query]) {
     final base = Uri.parse('$baseUrl$path');
     if (query == null || query.isEmpty) {
@@ -126,13 +147,36 @@ class ApiClient {
     _decodeJson(response, action: '验证连接');
   }
 
+  /// 拉取服务端已注册的 vault 列表（Obsidian 插件实例）。
+  Future<List<VaultSummary>> listVaults() async {
+    final response = await _send(
+      () => _http.get(_uri('/api/v1/vaults'), headers: _headers),
+      action: '加载仓库列表',
+    );
+    final decoded = _decodeJson(response, action: '加载仓库列表');
+    final map = _asMap(decoded, action: '加载仓库列表');
+    final raw = map['vaults'];
+    if (raw is! List) {
+      return const <VaultSummary>[];
+    }
+    final vaults = <VaultSummary>[];
+    for (final item in raw) {
+      if (item is Map) {
+        vaults.add(VaultSummary.fromJson(Map<String, dynamic>.from(item)));
+      }
+    }
+    return List.unmodifiable(vaults);
+  }
+
   /// 拉取文档列表，[limit] 会被限制在 1..200。
-  Future<List<DocSummary>> listDocs({int limit = 200}) async {
+  ///
+  /// [vaultId] 非空时只返回绑定到该 vault 的文档。
+  Future<List<DocSummary>> listDocs({int limit = 200, String? vaultId}) async {
     final capped = limit < 1 ? 1 : (limit > 200 ? 200 : limit);
     final response = await _send(
       () => _http.get(
         _uri('/api/v1/docs', {'limit': '$capped'}),
-        headers: _headers,
+        headers: _headersForVault(vaultId),
       ),
       action: '加载文档列表',
     );
@@ -151,15 +195,126 @@ class ApiClient {
     return List.unmodifiable(docs);
   }
 
-  /// 触发服务端重新扫描监听目录。
-  Future<ScanReport> scan() async {
+  /// 触发服务端重新扫描监听目录；[vaultId] 非空时只扫描该 vault 根目录。
+  Future<ScanReport> scan({String? vaultId}) async {
     final response = await _send(
-      () => _http.post(_uri('/api/v1/docs/scan'), headers: _headers),
+      () => _http.post(
+        _uri('/api/v1/docs/scan'),
+        headers: _headersForVault(vaultId),
+      ),
       action: '重新扫描',
       timeoutOverride: _scanTimeout,
     );
     final decoded = _decodeJson(response, action: '重新扫描');
     return ScanReport.fromJson(_asMap(decoded, action: '重新扫描'));
+  }
+
+  /// Import a PDF from the device into managed storage.
+  ///
+  /// Uses the resumable chunked upload API so large PDFs never have to fit in
+  /// one request. [onProgress] receives 0..1 after each accepted chunk.
+  Future<ImportedDoc> importPdf({
+    required String name,
+    required Uint8List bytes,
+    String? vaultId,
+    bool replace = false,
+    void Function(double progress)? onProgress,
+  }) async {
+    if (bytes.isEmpty) {
+      throw const ApiException('所选 PDF 为空，无法导入。');
+    }
+    final fileName = name.trim().isEmpty ? 'document.pdf' : name.trim();
+    String? uploadId;
+    try {
+      final initResponse = await _send(
+        () => _http.post(
+          _uri('/api/v1/uploads'),
+          headers: _headersForVault(vaultId, json: true),
+          body: jsonEncode(<String, Object?>{
+            'name': fileName,
+            'total_bytes': bytes.length,
+            'replace': replace,
+          }),
+        ),
+        action: '初始化导入',
+        timeoutOverride: const Duration(seconds: 30),
+      );
+      final initMap = _asMap(
+        _decodeJson(initResponse, action: '初始化导入'),
+        action: '初始化导入',
+      );
+      uploadId = _asString(initMap['upload_id']);
+      if (uploadId.isEmpty) {
+        throw const ApiException('导入失败：服务端没有返回上传 ID。');
+      }
+      final reportedChunk = _asInt(initMap['chunk_size']);
+      final chunkSize = reportedChunk <= 0
+          ? 4 * 1024 * 1024
+          : math.min(reportedChunk, 16 * 1024 * 1024);
+      var offset = 0;
+      while (offset < bytes.length) {
+        final end = math.min(offset + chunkSize, bytes.length);
+        final chunk = Uint8List.sublistView(bytes, offset, end);
+        final response = await _send(
+          () => _http.put(
+            _uri('/api/v1/uploads/$uploadId/chunk', <String, String>{
+              'offset': '$offset',
+            }),
+            headers: <String, String>{
+              ..._headers,
+              'Content-Type': 'application/pdf',
+            },
+            body: chunk,
+          ),
+          action: '上传 PDF',
+          timeoutOverride: const Duration(minutes: 2),
+        );
+        _decodeJson(response, action: '上传 PDF');
+        offset = end;
+        onProgress?.call(offset / bytes.length);
+      }
+      final completeResponse = await _send(
+        () => _http.post(
+          _uri('/api/v1/uploads/$uploadId/complete'),
+          headers: _headers,
+        ),
+        action: '完成导入',
+        timeoutOverride: const Duration(minutes: 2),
+      );
+      final map = _asMap(
+        _decodeJson(completeResponse, action: '完成导入'),
+        action: '完成导入',
+      );
+      final docId = _asString(map['doc_id']);
+      if (docId.isEmpty) {
+        throw const ApiException('导入完成，但服务端没有返回文档 ID。');
+      }
+      return ImportedDoc(
+        docId: docId,
+        path: _asString(map['path']),
+        pageCount: _asInt(map['page_count']),
+      );
+    } on ApiException {
+      await _abortImport(uploadId);
+      rethrow;
+    } catch (error) {
+      await _abortImport(uploadId);
+      throw ApiException('导入 PDF 失败：$error');
+    }
+  }
+
+  Future<void> _abortImport(String? uploadId) async {
+    if (uploadId == null || uploadId.isEmpty) return;
+    try {
+      await _http
+          .delete(
+            _uri('/api/v1/uploads/${Uri.encodeComponent(uploadId)}'),
+            headers: _headers,
+          )
+          .timeout(const Duration(seconds: 5));
+    } catch (_) {
+      // Best-effort cleanup; the server also expires abandoned uploads.
+    }
   }
 
   /// 获取文档清单（页几何信息）。

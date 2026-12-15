@@ -1,6 +1,4 @@
 /// Two-finger pan/pinch math, rotation-aware via [CoordTransformer].
-///
-/// Ported from `client/src/engine/gestures.ts`.
 library;
 
 import 'dart:math' as math;

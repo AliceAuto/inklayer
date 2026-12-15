@@ -9,6 +9,7 @@
 #include <memory>
 #include <string>
 
+#include "native_ink_overlay.h"
 #include "win32_window.h"
 
 // A window that does nothing but host a Flutter view.
@@ -37,6 +38,9 @@ class FlutterWindow : public Win32Window {
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       deeplink_channel_;
   std::string pending_deeplink_;
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+      ink_overlay_channel_;
+  std::unique_ptr<NativeInkOverlay> ink_overlay_;
 
   void SendDeepLink(const std::string& url);
   void BringToFront();

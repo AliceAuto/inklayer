@@ -99,7 +99,7 @@ const crdt = protocol.crdt;
 assert(crdt?.schemaVersion === 1, "crdt.schemaVersion must be 1");
 assert(deepEqual(crdt?.maps, { meta: "meta", pages: "pages", strokes: "strokes", texts: "texts", tombstones: "tombstones", presence: "presence" }), "crdt.maps must be stable");
 assert(deepEqual(crdt?.tools, ["pen", "highlighter", "marker"]), "crdt.tools must be stable");
-assert(deepEqual(crdt?.textFields, ["page", "x", "y", "width", "font", "color", "text", "created", "author"]), "crdt.textFields must be stable");
+assert(deepEqual(crdt?.textFields, ["page", "x", "y", "width", "font", "color", "text", "created", "author", "rot"]), "crdt.textFields must be stable");
 assert(crdt?.pointEncoding?.bytesPerPoint === 12, "crdt.pointEncoding.bytesPerPoint must be 12");
 assert(crdt?.pointEncoding?.coordinateSpace === "canonical-pdf-user-space", "points must be canonical PDF user space");
 assert(crdt?.strokeIdFormat === "uuidv7", "stroke ids must be uuidv7");
@@ -119,7 +119,7 @@ for (const [rotation, matrix] of Object.entries(geometry?.matrices ?? {})) {
 }
 assert(geometry?.quantumPt === undefined, "quantum lives in crdt.pointEncoding, not geometry");
 assert(geometry?.bboxPaddingPt === 1, "geometry.bboxPaddingPt must be 1");
-assert(geometry?.inkGeom?.version === "INK_GEOM_V1", "ink geometry parameters must be versioned INK_GEOM_V1");
+assert(geometry?.inkGeom?.version === "INK_GEOM_V2", "ink geometry parameters must be versioned INK_GEOM_V2");
 assert(geometry?.inkGeom?.simplifyTolerancePt === 0.15, "simplify tolerance must be 0.15 pt");
 assert(geometry?.inkGeom?.maxVerticesPerAnnotation === 192, "annotation vertices cap must be 192");
 

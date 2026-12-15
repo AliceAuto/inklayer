@@ -57,8 +57,12 @@ class _InkCanvasViewState extends State<InkCanvasView> {
                 eraserRadiusPx: controller.eraserRadiusPx,
                 lassoPoints: controller.lassoPoints,
                 selectedIds: controller.selectedIds,
+                selectedTextIds: controller.selectedTextIds,
                 selectionOffset: controller.selectionOffset,
                 movingSelection: controller.movingSelection,
+                selectionPreview: controller.selectionPreview,
+                transformingSelection: controller.transformingSelection,
+                selectionBox: controller.selectionBox,
                 laserTrails: controller.laserTrails,
               );
         return Listener(

@@ -1,7 +1,6 @@
 /// Flutter release channel client helpers.
 ///
-/// The native client uses a separate `/releases/flutter/latest` channel so a
-/// Tauri desktop user is never offered the Flutter installer and vice versa.
+/// The native client uses the `/releases/flutter/latest` channel.
 library;
 
 import 'dart:async';
@@ -14,7 +13,7 @@ import '../api/api_client.dart';
 
 const String appVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '0.4.54',
+  defaultValue: '0.4.56',
 );
 
 class ReleaseFile {

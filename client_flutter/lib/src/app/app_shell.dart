@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
@@ -8,6 +9,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../api/api_client.dart';
 import '../platform/config_store.dart';
 import '../platform/device_identity.dart';
+import '../platform/incoming_pdf.dart';
 import '../platform/updates.dart';
 import '../ui/connect_page.dart';
 import '../ui/library_panel.dart';
@@ -73,6 +75,10 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     'app.inklayer.flutter/deeplink',
   );
   OpenDocumentRequest? _pendingExternalOpen;
+  IncomingPdf? _pendingIncomingPdf;
+  bool _importingIncomingPdf = false;
+  bool _libraryVisible = true;
+  int _libraryRevision = 0;
   bool _readOnly = false;
   final Map<String, DateTime> _recentLinks = <String, DateTime>{};
   ReleaseInfo? _updateInfo;
@@ -86,12 +92,14 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     _configStore = widget.configStore ?? ConfigStore();
     _themeStore = widget.themeModeStore ?? ThemeModeStore();
     _installDeepLinks();
+    _installIncomingPdfs();
     _bootstrap();
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    IncomingPdfSource.stop();
     _updateTimer?.cancel();
     _control?.dispose();
     _client?.close();
@@ -125,6 +133,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
       unawaited(_checkUpdate());
       unawaited(_startControl());
       _consumePendingExternalOpen();
+      unawaited(_consumeIncomingPdf());
     }
   }
 
@@ -216,6 +225,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     unawaited(_checkUpdate());
     unawaited(_startControl());
     _consumePendingExternalOpen();
+    unawaited(_consumeIncomingPdf());
   }
 
   void _installDeepLinks() {
@@ -248,6 +258,66 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     final request = OpenDocumentRequest.tryParseLink(raw);
     if (request == null) return;
     _applyExternalOpen(request);
+  }
+
+  void _installIncomingPdfs() {
+    unawaited(IncomingPdfSource.listen(_handleIncomingPdf));
+    unawaited(() async {
+      final pdf = await IncomingPdfSource.takeInitial();
+      if (pdf != null) _handleIncomingPdf(pdf);
+    }());
+  }
+
+  void _handleIncomingPdf(IncomingPdf pdf) {
+    if (!mounted) return;
+    _pendingIncomingPdf = pdf;
+    unawaited(_consumeIncomingPdf());
+  }
+
+  Future<void> _consumeIncomingPdf() async {
+    if (_importingIncomingPdf) return;
+    final pdf = _pendingIncomingPdf;
+    final config = _config;
+    final client = _client;
+    if (pdf == null || config == null || !config.hasToken || client == null) {
+      return;
+    }
+    _pendingIncomingPdf = null;
+    _importingIncomingPdf = true;
+    _showMessage('正在导入 ${pdf.name}…');
+    try {
+      final bytes = await File(pdf.path).readAsBytes();
+      final doc = await client.importPdf(name: pdf.name, bytes: bytes);
+      if (!mounted) return;
+      setState(() {
+        _selectedDocId = doc.docId;
+        _requestedPage = 1;
+        _openRequestId = null;
+        _readOnly = false;
+        _libraryRevision += 1;
+      });
+      _showMessage('已导入 ${doc.path}');
+      await _deleteIncomingFile(pdf.path);
+    } on ApiException catch (error) {
+      if (mounted) _showMessage(error.message);
+      await _deleteIncomingFile(pdf.path);
+    } catch (error) {
+      if (mounted) _showMessage('导入 PDF 失败：$error');
+      await _deleteIncomingFile(pdf.path);
+    } finally {
+      _importingIncomingPdf = false;
+      if (_pendingIncomingPdf != null) {
+        unawaited(_consumeIncomingPdf());
+      }
+    }
+  }
+
+  Future<void> _deleteIncomingFile(String path) async {
+    try {
+      await File(path).delete();
+    } catch (_) {
+      // Cache cleanup is best-effort.
+    }
   }
 
   bool _targetIsLocal(String target) {
@@ -552,6 +622,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
         selectedDocId: _selectedDocId,
         onOpenDoc: _handleOpenDoc,
         onClose: drawer ? () => _scaffoldKey.currentState?.closeDrawer() : null,
+        refreshNonce: _libraryRevision,
       );
     }
 
@@ -615,9 +686,10 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
                 themeMode: _themeMode,
                 selectedDocId: _selectedDocId,
                 compact: compact,
+                libraryVisible: _libraryVisible,
                 onOpenLibrary: compact
                     ? () => _scaffoldKey.currentState?.openDrawer()
-                    : null,
+                    : () => setState(() => _libraryVisible = !_libraryVisible),
                 onThemeModeChanged: _changeThemeMode,
                 onDisconnect: () => _confirmDisconnect(context),
               ),
@@ -626,8 +698,24 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
                     ? viewer
                     : Row(
                         children: [
-                          SizedBox(width: sidebarWidth, child: buildLibrary()),
-                          const VerticalDivider(width: 1),
+                          AnimatedSize(
+                            duration: const Duration(milliseconds: 180),
+                            curve: Curves.easeOutCubic,
+                            alignment: Alignment.centerLeft,
+                            clipBehavior: Clip.hardEdge,
+                            // Keep the panel mounted while collapsed so its
+                            // search/filter/scroll state survives reopening.
+                            child: Visibility(
+                              visible: _libraryVisible,
+                              maintainState: true,
+                              maintainAnimation: true,
+                              child: SizedBox(
+                                width: sidebarWidth,
+                                child: buildLibrary(),
+                              ),
+                            ),
+                          ),
+                          if (_libraryVisible) const VerticalDivider(width: 1),
                           Expanded(child: viewer),
                         ],
                       ),
@@ -724,6 +812,7 @@ class _TopBar extends StatelessWidget {
     required this.onThemeModeChanged,
     required this.onDisconnect,
     required this.compact,
+    required this.libraryVisible,
     this.selectedDocId,
     this.onOpenLibrary,
   });
@@ -733,6 +822,7 @@ class _TopBar extends StatelessWidget {
   final ValueChanged<ThemeMode> onThemeModeChanged;
   final VoidCallback onDisconnect;
   final bool compact;
+  final bool libraryVisible;
   final String? selectedDocId;
   final VoidCallback? onOpenLibrary;
 
@@ -751,6 +841,10 @@ class _TopBar extends StatelessWidget {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final selected = selectedDocId;
+    final narrow = MediaQuery.sizeOf(context).width < 430;
+    final libraryTooltip = compact
+        ? '打开文档库'
+        : (libraryVisible ? '收起文档库' : '展开文档库');
 
     return Container(
       height: 54,
@@ -774,8 +868,16 @@ class _TopBar extends StatelessWidget {
         children: [
           if (onOpenLibrary != null)
             IconButton(
-              tooltip: '打开文档库',
+              tooltip: libraryTooltip,
               onPressed: onOpenLibrary,
+              style: IconButton.styleFrom(
+                backgroundColor: !compact && libraryVisible
+                    ? scheme.primaryContainer.withValues(alpha: 0.65)
+                    : null,
+                foregroundColor: !compact && libraryVisible
+                    ? scheme.onPrimaryContainer
+                    : null,
+              ),
               icon: const Icon(Icons.library_books_outlined, size: 20),
             ),
           Padding(
@@ -783,17 +885,19 @@ class _TopBar extends StatelessWidget {
               left: onOpenLibrary != null ? 2 : 4,
               right: 2,
             ),
-            child: const AppLogo(size: 27),
+            child: AppLogo(size: narrow ? 24 : 27),
           ),
-          const SizedBox(width: 8),
-          Text(
-            'Vessel PDF',
-            style: theme.textTheme.bodyMedium?.copyWith(
-              fontWeight: FontWeight.w700,
-              letterSpacing: -0.2,
+          if (!narrow) ...[
+            const SizedBox(width: 8),
+            Text(
+              'Vessel PDF',
+              style: theme.textTheme.bodyMedium?.copyWith(
+                fontWeight: FontWeight.w700,
+                letterSpacing: -0.2,
+              ),
             ),
-          ),
-          if (selected != null && !compact) ...[
+          ],
+          if (selected != null && !compact && !narrow) ...[
             Container(
               height: 20,
               width: 1,

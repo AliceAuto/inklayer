@@ -6,4 +6,5 @@ pub mod geometry;
 pub mod incremental;
 pub mod ink_geom;
 pub mod serializer;
+pub mod source;
 pub mod text;

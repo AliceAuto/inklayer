@@ -11,7 +11,7 @@
 | `INKLAYER_DATA_DIR` | `./data` | SQLite 索引、锁、快照与临时文件。必须可写。 |
 | `INKLAYER_WATCH_ROOTS` | 当前目录 | 自动扫描/监听的 PDF 根目录，多个路径用系统分隔符（Windows `;`，Unix `:`）。 |
 | `INKLAYER_TOKEN` | `dev-token-change-me` | Bearer Token。未设置时服务端会告警并使用不安全的开发 token；生产必须设置。 |
-| `INKLAYER_ALLOWED_ORIGINS` | 空 | 额外允许的 CORS Origin，逗号分隔。Tauri 与本地 Vite 的 Origin 已内置。 |
+| `INKLAYER_ALLOWED_ORIGINS` | 空 | 额外允许的 CORS Origin，逗号分隔。默认不附加任何 Origin。 |
 | `INKLAYER_MAX_FILE_BYTES` | `2147483648`（2 GiB） | 超过该大小的 PDF 跳过索引。 |
 | `INKLAYER_MAX_ACTIVE_DOCS` | `256` | 常驻内存的文档上限，空闲文档会被驱逐。 |
 | `INKLAYER_RENDER_THREADS` | CPU 核数的一半，限制在 2–4 | pdfium 渲染线程数。 |
@@ -76,7 +76,6 @@ Flutter 客户端支持两个 `--dart-define`，仅用于开发/联调：
 
 ```text
 releases/
-├── latest.json              # Tauri / Web 通道
 ├── latest-flutter.json      # Flutter 通道
 ├── VesselPDF_<v>_x64-setup.exe
 └── vessel-pdf-<v>-arm64.apk

@@ -43,6 +43,9 @@ class _Harness {
       token: config.token,
       httpClient: MockClient((request) async {
         requests.add(request);
+        if (request.url.path == '/api/v1/vaults') {
+          return _json({'vaults': <Object>[]});
+        }
         return _json({
           'docs': [_alphaJson],
         });
@@ -101,7 +104,12 @@ void main() {
     expect(find.text('alpha.pdf'), findsOneWidget);
     expect(find.text('选择 PDF 开始书写'), findsOneWidget);
     expect(find.text('127.0.0.1:7801'), findsOneWidget);
-    expect(harness.requests.single.headers['Authorization'], 'Bearer tok');
+    expect(
+      harness.requests.every(
+        (request) => request.headers['Authorization'] == 'Bearer tok',
+      ),
+      isTrue,
+    );
 
     await tester.tap(find.text('alpha.pdf'));
     await tester.pump();

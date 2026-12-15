@@ -175,7 +175,8 @@ export const PROTOCOL = {
       "color",
       "text",
       "created",
-      "author"
+      "author",
+      "rot"
     ]
   },
   "geometry": {
@@ -239,8 +240,8 @@ export const PROTOCOL = {
     "bboxPaddingPt": 1,
     "annotationRectPaddingPt": 1,
     "inkGeom": {
-      "version": "INK_GEOM_V1",
-      "thinning": 0.6,
+      "version": "INK_GEOM_V2",
+      "thinning": 0.8,
       "smoothing": 0.5,
       "streamline": 0.5,
       "simplifyTolerancePt": 0.15,

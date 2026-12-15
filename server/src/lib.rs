@@ -2,6 +2,7 @@
 //! HTTP/WebSocket API. The binary (`main.rs`) is a thin bootstrap around this.
 
 pub mod api;
+pub mod auth;
 pub mod config;
 pub mod control;
 pub mod crdt;
@@ -15,5 +16,6 @@ pub mod sessions;
 pub mod state;
 pub mod store;
 pub mod sync_hub;
+pub mod vaults;
 pub mod watcher_guard;
 pub mod ws;

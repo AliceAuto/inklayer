@@ -45,6 +45,8 @@ pub struct TextView {
     pub text: String,
     pub created: i64,
     pub author: String,
+    /// Canonical radians, counter-clockwise around the text box centre.
+    pub rotation: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -142,6 +144,7 @@ impl InkStore {
             text: text.text,
             created_ms: text.created,
             author: text.author,
+            rotation: text.rotation,
         };
         self.mutate_with_update(|doc| {
             schema::clear_tombstone(doc, &record.id);
@@ -262,6 +265,7 @@ fn text_to_view(text: TextRecord) -> TextView {
         text: text.text,
         created: text.created_ms,
         author: text.author,
+        rotation: text.rotation,
     }
 }
 
@@ -340,8 +344,11 @@ mod tests {
                 text: "hello".to_string(),
                 created: 2,
                 author: "a".to_string(),
+                rotation: 0.5,
             })
             .unwrap();
-        assert_eq!(store.snapshot_page(1).texts[0].text, "hello");
+        let snapshot = store.snapshot_page(1);
+        assert_eq!(snapshot.texts[0].text, "hello");
+        assert!((snapshot.texts[0].rotation - 0.5).abs() < 1e-6);
     }
 }

@@ -1,7 +1,7 @@
 # Vessel PDF
 
 **Local-first、可自部署的 PDF 手写与批注引擎。**
-仓库同时提供 Flutter 原生参考客户端、Tauri/Web 回退实现和一个 Obsidian 集成示例。
+仓库提供 Flutter 原生客户端、Obsidian 集成示例和自托管服务端。
 PDF 始终留在你的存储上；手写笔迹由引擎以增量保存的方式烘焙成原生 PDF 注释，
 Obsidian（PDF.js）、Acrobat、Preview 无需插件即可查看带笔锋的批注。
 
@@ -28,7 +28,7 @@ Obsidian（PDF.js）、Acrobat、Preview 无需插件即可查看带笔锋的批
 - **不是“截图式批注”**：每一笔是原生 `/Polygon` 注释 + `/AP` 外观流，支持按 ID 擦除、可打印、可检索。
 - **不是单机玩具**：yrs/yjs CRDT 实时同步，断网可写，重连自动收敛；桌面与平板可同时写。
 - **没有账号体系**：一个自托管服务端 + Bearer Token，局域网或反代即可用。
-- **原生客户端**：Flutter + Rust，不经过 WebView；Windows / Android 已可用，Tauri/Web 版保留为回退。
+- **原生客户端**：Flutter + Rust，不经过 WebView；Windows / Android 已可用。
 
 ## 功能
 
@@ -37,20 +37,25 @@ Obsidian（PDF.js）、Acrobat、Preview 无需插件即可查看带笔锋的批
 | 压感书写 | 钢笔 / 荧光笔 / 马克笔，硬件压感、掌压防误触、笔优先模式 |
 | 原生 PDF 批注 | 增量追加 `/Polygon` + `/AP`，`/NM = inklayer_v1_<uuidv7>`；文本为 `/FreeText` |
 | 实时协作 | yjs/yrs CRDT，WebSocket 二进制协议，离线状态按文档持久化 |
-| 多端同步 | Windows / Android 原生客户端；Tauri 桌面壳与 Web/PWA 保留 |
+| 多端同步 | Windows / Android 原生客户端；Obsidian 插件按页唤起 |
 | 文本 | 点击空白插入、点击已有文本编辑，可撤销，进入 CRDT 并烘焙进 PDF |
 | 低延迟 | 常加速度 Kalman 预测 + PID 前导控制 + 曲率限幅 + 端侧自校准 |
 | 按需渲染 | 512px WebP 瓦片、透明 PNG/WebP 裁剪，不下载整本 PDF |
 | 书写状态 | 文档栏显示“保存中/已保存”，页面缩略图快速跳页 |
 | 套索选择 | 闭合区域选笔迹，删除/取消，进入撤销栈 |
 | 部分擦除 | 橡皮切断长笔画，保留两侧片段，可撤销 |
-| 压感 | 柔和/线性/硬朗三档 + 0.5–2.0× 力度，原生/Flutter 湿墨一致 |
+| 压感 | 柔和/线性/硬朗三档 + 0.5–2.0× 力度（默认 1.35×），时间归一化自适应滤波，原生/Flutter/PDF 烘焙同一曲线 |
 | 原生湿墨 | Android 实验开关：平台 Canvas 直接绘制活动笔迹，抬笔回填 CRDT |
+| PC 湿墨 | Windows 走 Flutter active painter，按下即逐点重绘，抬笔才提交 CRDT |
+| 多 vault | 服务端注册 vault，`vault_docs` 绑定逻辑相对路径，多插件上传同名文件互不覆盖 |
+| 资源目录树 | 文档库按 `vault_path` 组织文件夹；该路径始终是宿主 vault 的相对路径镜像 |
+| 多用户 | `users` + bearer token，每用户独立 vault/doc 空间；文档、瓦片、控制面均按用户隔离 |
+| 离线笔迹包 | `<pdf>.vessel.json` 保存 Yjs 状态 + 笔迹点，可离线读取并合并回服务端 |
 | 形状笔 | 识别直线/箭头/矩形/椭圆/三角形并规整为普通笔迹 |
 | 激光笔 | 临时光晕轨迹，自动淡出，不写入 PDF |
 | 套索变换 | 移动、复制、缩放、旋转、改色、删除 |
 | 页面导出 | 当前页 PNG（含笔迹）与 SVG（底图+矢量笔迹） |
-| 托管副本 | 服务端 import/download；Obsidian 自动上传、回传替换与循环抑制 |
+| 托管副本 | 服务端 import/download；Obsidian 自动上传、回传替换与循环抑制；多端冲突按修改时间较新者覆盖 |
 | 跨设备唤起 | `vesselpdf://open|edit?...&target=android`、`/open` HTTPS landing 或短时效 `/edit` 签名链接，精确到 PDF 页码 |
 | 自托管更新 | 服务端扫描版本通道，客户端内更新横幅；也提供 GitHub Releases |
 | 可审计 | 架构契约、Wire Protocol、ADR、故障恢复矩阵全部在仓库内 |
@@ -65,7 +70,7 @@ flowchart LR
   end
 
   subgraph Server["自托管 Rust 服务端"]
-    IDX[文档索引<br/>BLAKE3 doc_id]
+    IDX[文档索引<br/>owner / vault / doc_id]
     SYNC[CRDT 同步中枢<br/>yrs + WebSocket]
     BAKE[单写入者烘焙<br/>增量 xref + /Polygon]
     TILE[PDFium 渲染池<br/>WebP 瓦片 / 裁剪]
@@ -74,7 +79,6 @@ flowchart LR
 
   subgraph Clients["客户端"]
     FL[Flutter Windows / Android<br/>Rust FFI]
-    TAURI[Tauri 桌面 / Web<br/>回退版]
     OBS[Obsidian 插件<br/>示例集成]
   end
 
@@ -82,7 +86,6 @@ flowchart LR
   SYNC --> BAKE --> PDF
   PDF --> TILE --> FL
   FL <-->|"inklayer.v1"| SYNC
-  TAURI <-->|"inklayer.v1"| SYNC
   OBS -->|"按页打开"| CTRL --> FL
   READER --> PDF
 ```
@@ -174,7 +177,6 @@ flutter run -d windows \
 | `server/` | Rust + Axum + yrs + lopdf + pdfium 单写入者服务端 |
 | `inkcore/` | 客户端/服务端共享的笔迹模型与 CRDT schema |
 | `client_flutter/` | Flutter 原生客户端（Windows/Android/iOS 工程，Rust FFI） |
-| `client/` | TypeScript + React + Tauri 回退客户端 |
 | `obsidian-plugin/` | Obsidian 集成示例（刷新本地 PDF + 按页唤起） |
 | `contracts/` | Wire Protocol / 限额 / 几何参数契约 |
 | `docs/` | 使用、部署、安全与 ADR 文档 |
@@ -188,10 +190,11 @@ flutter run -d windows \
 Desktop C++，Android 需要 SDK/NDK。
 
 ```bash
-npm run verify        # 版本、Dart 格式、Flutter 分析/测试、Rust fmt/test、契约
+npm run verify        # 版本、格式、Flutter/Rust/Obsidian 测试、契约
 npm run verify:fast   # 只跑 Dart 快速门禁
 cargo test --workspace
-cd client_flutter && flutter test
+cd client_flutter && flutter test   # 含压感像素渲染与湿墨/提交宽度一致性
+npm run test:obsidian               # Obsidian 指针映射与压感宽度
 ```
 
 CI 在 [.github/workflows/verify.yml](.github/workflows/verify.yml) 中执行同一套门禁。
@@ -201,7 +204,7 @@ CI 在 [.github/workflows/verify.yml](.github/workflows/verify.yml) 中执行同
 
 ## 状态
 
-当前 **MVP 0.4.54**：Flutter 客户端已覆盖连接、文档库、PDF 瓦片、压感书写、
+当前 **MVP 0.4.56**：Flutter 客户端已覆盖连接、文档库、PDF 瓦片、压感书写、
 橡皮/撤销、文本、CRDT 同步、跨设备按页打开、端侧预测自校准与自托管更新。
 
 已知限制：
@@ -209,6 +212,14 @@ CI 在 [.github/workflows/verify.yml](.github/workflows/verify.yml) 中执行同
 - iOS 工程已生成但未在实机编译/验收；
 - macOS / Linux 桌面包未发布；
 - arm64 Android release 已签名，但压感笔与掌压仍需更多真机验证；
+- Windows 原生湿墨层暂时停用（layered 子窗口与 ANGLE swapchain 合成顺序不可靠），
+  PC 改走 Flutter 活动笔迹绘制；压感笔硬件尚未实机验收；
+- 服务端已支持多用户 token 与用户级隔离，但还没有浏览器账号/注册 UI；新用户由管理员
+  调 `POST /api/v1/users` 创建；
+- 多用户隔离目前在文档/瓦片/控制面元数据层；vault root 的文件系统访问仍受服务端
+  OS 权限与 `INKLAYER_RESTRICT_TO_WATCH_ROOTS` 约束，尚未实现每用户 root allowlist；
+- Obsidian 插件已能缓存并恢复 `.vessel.json` 离线笔迹包，但内嵌 overlay 编辑器
+  （在 Obsidian PDF 视图上直接书写）尚未实现；
 - 套索裁剪双链、系统菜单/拖放、Android 被系统杀死后的远程唤醒尚未完成。
 
 详见 [ROADMAP.md](ROADMAP.md)。

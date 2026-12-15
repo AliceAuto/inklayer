@@ -24,7 +24,7 @@ Closes #
 - [ ] PDF 增量写入 / 注释格式
 - [ ] 服务端 API / 配置
 - [ ] Flutter 客户端 UI / 输入
-- [ ] Tauri / Web 回退客户端
+- [ ] Obsidian 插件
 - [ ] 仅文档 / CI
 
 ## 截图或录屏

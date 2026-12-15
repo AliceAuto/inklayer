@@ -7,6 +7,7 @@ use crate::render_pool::RenderPool;
 use crate::sessions::{SessionHub, SESSION_TTL};
 use crate::store::db;
 use crate::sync_hub::SyncHub;
+use crate::vaults;
 use crate::watcher_guard::{self, WatcherGuard};
 use anyhow::Context;
 use sqlx::SqlitePool;
@@ -24,19 +25,34 @@ pub struct AppState {
     pub started_at: Instant,
     pub watcher: Mutex<Option<notify::RecommendedWatcher>>,
     pub tile_cache: moka::sync::Cache<String, Arc<Vec<u8>>>,
+    /// token hash -> principal. Avoids a SQLite lookup on every tile request.
+    pub auth_cache: moka::sync::Cache<String, crate::auth::AuthUser>,
 }
 
 impl AppState {
     pub async fn bootstrap(config: Config) -> anyhow::Result<Arc<Self>> {
         let config = Arc::new(config);
         let pool = db::init(&config.data_dir).await?;
+        vaults::ensure_user_with_token(
+            &pool,
+            &config.owner_id,
+            &config.owner_name,
+            &config.token,
+            "admin",
+        )
+        .await?;
         let recovered = db::recover_inflight_bakes(&pool).await?;
         if recovered > 0 {
             tracing::warn!(recovered, "recovered interrupted bake transactions");
         }
 
         let guard = watcher_guard::shared();
-        let hub = SyncHub::new(pool.clone(), guard.clone(), config.max_active_docs);
+        let hub = SyncHub::new(
+            pool.clone(),
+            guard.clone(),
+            config.max_active_docs,
+            config.owner_id.clone(),
+        );
         let render = Arc::new(RenderPool::new(
             config.render_threads,
             config.pdfium_path.as_deref(),
@@ -49,6 +65,7 @@ impl AppState {
             })
             .max_capacity(512 * 1024 * 1024)
             .build();
+        let auth_cache = moka::sync::Cache::builder().max_capacity(1024).build();
 
         let state = Arc::new(Self {
             config: config.clone(),
@@ -61,10 +78,17 @@ impl AppState {
             started_at: Instant::now(),
             watcher: Mutex::new(None),
             tile_cache,
+            auth_cache,
         });
 
         // Initial index scan (blocking walk + parse is acceptable at boot).
-        let report = doc_index::scan_roots(&pool, &config.watch_roots, config.max_file_bytes).await;
+        let report = doc_index::scan_roots(
+            &pool,
+            &config.watch_roots,
+            config.max_file_bytes,
+            &config.owner_id,
+        )
+        .await;
         tracing::info!(
             added = report.added,
             updated = report.updated,
@@ -161,26 +185,16 @@ impl AppState {
             }
         });
 
-        // Release channel: announce a changed `latest.json` to every open
-        // document session, so clients can show the update without polling.
+        // Release channel: announce a changed `latest-flutter.json` to every
+        // open document session, so clients can show the update without polling.
         if config.releases_dir.is_some() {
             let release_state = state.clone();
             tokio::spawn(async move {
-                let mut last_desktop = String::new();
                 let mut last_flutter = String::new();
                 let mut ticker = tokio::time::interval(std::time::Duration::from_secs(15));
                 ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                 loop {
                     ticker.tick().await;
-                    if let Some(version) =
-                        crate::api::releases::latest_version_for(&release_state.config, "desktop")
-                            .await
-                    {
-                        if version != last_desktop {
-                            release_state.hub.broadcast_update(&version).await;
-                            last_desktop = version;
-                        }
-                    }
                     if let Some(version) =
                         crate::api::releases::latest_version_for(&release_state.config, "flutter")
                             .await
@@ -201,11 +215,42 @@ impl AppState {
         &self.config.token
     }
 
+    /// Resolve a bearer token to a principal, caching by token hash.
+    pub async fn authenticate(&self, token: &str) -> Option<crate::auth::AuthUser> {
+        let hash = crate::auth::hash_token(token);
+        if let Some(user) = self.auth_cache.get(&hash) {
+            return Some(user);
+        }
+        match crate::vaults::user_by_token_hash(&self.pool, &hash).await {
+            Ok(Some(user)) => {
+                self.auth_cache.insert(hash, user.clone());
+                Some(user)
+            }
+            Ok(None) => None,
+            Err(error) => {
+                tracing::error!(%error, "token lookup failed");
+                None
+            }
+        }
+    }
+
+    pub async fn doc_owned(&self, user_id: &str, doc_id: &str) -> bool {
+        match doc_index::get_doc(&self.pool, doc_id).await {
+            Ok(Some(row)) => row.owner_id == user_id,
+            _ => false,
+        }
+    }
+
+    /// Authenticated server principal. All vault/doc scoping is anchored here.
+    pub fn owner_id(&self) -> &str {
+        &self.config.owner_id
+    }
+
     pub fn doc_path_hint(&self, doc_id: &str) -> Option<std::path::PathBuf> {
         self.hub
             .docs()
             .get(doc_id)
-            .map(|entry| entry.value().path.clone())
+            .map(|entry| entry.value().path())
     }
 
     pub fn render_or_unavailable(&self) -> Result<Arc<RenderPool>, crate::error::ApiError> {

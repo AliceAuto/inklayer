@@ -16,10 +16,11 @@ http.Response _json(Object body, {int status = 200}) {
   );
 }
 
-Map<String, Object> _doc(String id, String path) {
+Map<String, Object> _doc(String id, String path, {String? vaultPath}) {
   return {
     'doc_id': id,
     'path': path,
+    'vault_path': ?vaultPath,
     'byte_size': 1024 * 512,
     'page_count': 8,
     'epoch': 0,
@@ -46,14 +47,17 @@ void main() {
     final api = ApiClient(
       baseUrl: 'http://example.com',
       token: 't',
-      httpClient: MockClient(
-        (_) async => _json({
+      httpClient: MockClient((request) async {
+        if (request.url.path == '/api/v1/vaults') {
+          return _json({'vaults': <Object>[]});
+        }
+        return _json({
           'docs': [
             _doc('d1', r'D:\Docs\alpha.pdf'),
             _doc('d2', r'D:\Papers\beta.pdf'),
           ],
-        }),
-      ),
+        });
+      }),
     );
     final opened = <String>[];
 
@@ -88,6 +92,9 @@ void main() {
       baseUrl: 'http://example.com',
       token: 't',
       httpClient: MockClient((request) async {
+        if (request.url.path == '/api/v1/vaults') {
+          return _json({'vaults': <Object>[]});
+        }
         if (request.method == 'POST' &&
             request.url.path == '/api/v1/docs/scan') {
           docs = [
@@ -124,7 +131,12 @@ void main() {
     final api = ApiClient(
       baseUrl: 'http://example.com',
       token: 't',
-      httpClient: MockClient((_) async => _json({'docs': <Object>[]})),
+      httpClient: MockClient((request) async {
+        if (request.url.path == '/api/v1/vaults') {
+          return _json({'vaults': <Object>[]});
+        }
+        return _json({'docs': <Object>[]});
+      }),
     );
 
     await tester.pumpWidget(_host(api, (_) {}));
@@ -141,7 +153,10 @@ void main() {
     final api = ApiClient(
       baseUrl: 'http://example.com',
       token: 't',
-      httpClient: MockClient((_) async {
+      httpClient: MockClient((request) async {
+        if (request.url.path == '/api/v1/vaults') {
+          return _json({'vaults': <Object>[]});
+        }
         if (!failedOnce) {
           failedOnce = true;
           return _json({
@@ -164,6 +179,120 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('alpha.pdf'), findsOneWidget);
+    api.close();
+  });
+
+  testWidgets('默认按 vault 文件结构显示文件夹树', (tester) async {
+    final api = ApiClient(
+      baseUrl: 'http://example.com',
+      token: 't',
+      httpClient: MockClient((request) async {
+        if (request.url.path == '/api/v1/vaults') {
+          return _json({
+            'vaults': [
+              {'vault_id': 'vault-a', 'name': 'Vault A', 'doc_count': 3},
+            ],
+          });
+        }
+        return _json({
+          'docs': [
+            _doc(
+              'd1',
+              '/host/vault/papers/alpha.pdf',
+              vaultPath: 'papers/alpha.pdf',
+            ),
+            _doc(
+              'd2',
+              '/host/vault/papers/2024/beta.pdf',
+              vaultPath: 'papers/2024/beta.pdf',
+            ),
+            _doc(
+              'd3',
+              '/host/vault/notes/gamma.pdf',
+              vaultPath: 'notes/gamma.pdf',
+            ),
+          ],
+        });
+      }),
+    );
+
+    await tester.pumpWidget(_host(api, (_) {}));
+    await tester.pumpAndSettle();
+
+    // 默认文件夹视图，三个目录和文件都可见。
+    expect(find.text('papers'), findsOneWidget);
+    expect(find.text('2024'), findsOneWidget);
+    expect(find.text('notes'), findsOneWidget);
+    expect(find.text('alpha.pdf'), findsOneWidget);
+    expect(find.text('beta.pdf'), findsOneWidget);
+    expect(find.text('gamma.pdf'), findsOneWidget);
+
+    // 折叠 papers 后，papers 下的文件隐藏，其他目录仍在。
+    await tester.tap(find.text('papers'));
+    await tester.pumpAndSettle();
+    expect(find.text('alpha.pdf'), findsNothing);
+    expect(find.text('beta.pdf'), findsNothing);
+    expect(find.text('gamma.pdf'), findsOneWidget);
+
+    // 切回平铺视图，目录节点消失。
+    await tester.tap(find.byTooltip('切换为平铺视图'));
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.folder_open_outlined), findsNothing);
+    expect(find.text('alpha.pdf'), findsOneWidget);
+
+    api.close();
+  });
+
+  testWidgets('切换 vault 后按 vault 过滤文档', (tester) async {
+    final seenVaults = <String?>[];
+    final api = ApiClient(
+      baseUrl: 'http://example.com',
+      token: 't',
+      httpClient: MockClient((request) async {
+        if (request.url.path == '/api/v1/vaults') {
+          return _json({
+            'vaults': [
+              {'vault_id': 'vault-a', 'name': 'Vault A', 'doc_count': 1},
+              {'vault_id': 'vault-b', 'name': 'Vault B', 'doc_count': 1},
+            ],
+          });
+        }
+        final vault = request.headers['X-InkLayer-Vault'];
+        seenVaults.add(vault);
+        final docs = switch (vault) {
+          'vault-a' => [_doc('d1', 'alpha.pdf')],
+          'vault-b' => [_doc('d2', 'beta.pdf')],
+          _ => [_doc('d1', 'alpha.pdf'), _doc('d2', 'beta.pdf')],
+        };
+        return _json({'docs': docs});
+      }),
+    );
+
+    await tester.pumpWidget(_host(api, (_) {}));
+    await tester.pumpAndSettle();
+
+    // 首次加载默认选中最近活跃的 vault，而不是“全部仓库”。
+    expect(find.text('alpha.pdf'), findsOneWidget);
+    expect(find.text('beta.pdf'), findsNothing);
+    expect(seenVaults.last, 'vault-a');
+
+    await tester.tap(find.text('Vault A · 1').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('全部仓库').last);
+    await tester.pumpAndSettle();
+
+    expect(find.text('alpha.pdf'), findsOneWidget);
+    expect(find.text('beta.pdf'), findsOneWidget);
+    expect(seenVaults.last, isNull);
+
+    await tester.tap(find.text('全部仓库').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Vault B · 1').last);
+    await tester.pumpAndSettle();
+
+    expect(find.text('alpha.pdf'), findsNothing);
+    expect(find.text('beta.pdf'), findsOneWidget);
+    expect(seenVaults.last, 'vault-b');
     api.close();
   });
 }

@@ -18,4 +18,15 @@ void main() {
     await PredictionSettings.saveGain(0);
     expect(await PredictionSettings.loadGain(), 0.5);
   });
+
+  test('finger drawing is off by default and persists', () async {
+    SharedPreferences.setMockInitialValues({});
+    expect(await PredictionSettings.loadFingerDraw(), isFalse);
+
+    await PredictionSettings.saveFingerDraw(true);
+    expect(await PredictionSettings.loadFingerDraw(), isTrue);
+
+    await PredictionSettings.saveFingerDraw(false);
+    expect(await PredictionSettings.loadFingerDraw(), isFalse);
+  });
 }

@@ -1,10 +1,13 @@
+use crate::auth::AuthUser;
 use crate::error::ApiError;
 use crate::state::AppState;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use std::sync::Arc;
+
+use super::common::load_owned_doc;
 
 #[derive(Debug, Deserialize)]
 pub struct CropQuery {
@@ -20,10 +23,12 @@ pub struct CropQuery {
 
 pub async fn crop(
     State(state): State<Arc<AppState>>,
+    Extension(auth): Extension<AuthUser>,
     Path(doc_id): Path<String>,
     Query(query): Query<CropQuery>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
+    let row = load_owned_doc(&state, &auth.user_id, &doc_id).await?;
     let page_info = super::tiles::load_page(&state, &doc_id, query.page).await?;
     let rect = parse_rect(&query.rect)?;
     let scale = query.scale.unwrap_or(2.0).clamp(0.1, 6.0);
@@ -46,9 +51,6 @@ pub async fn crop(
         .await;
     }
 
-    let row = crate::doc_index::get_doc(&state.pool, &doc_id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("doc {doc_id} not indexed")))?;
     let epoch = row.epoch as u32;
     let ink_rev = row.ink_rev as u64;
     let content_tag = row.current_hash.chars().take(16).collect::<String>();

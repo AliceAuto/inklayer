@@ -4,9 +4,9 @@
 //! The server does not need pixel-identical output to the client — it needs a
 //! closed, non-self-intersecting polygon that preserves the pressure taper so
 //! external readers see the same stroke shape. Parameters are frozen under
-//! `INK_GEOM_V1` in `contracts/protocol.json`.
+//! `INK_GEOM_V2` in `contracts/protocol.json`.
 
-pub const INK_THINNING: f32 = 0.6;
+pub const INK_THINNING: f32 = 0.8;
 pub const SIMPLIFY_TOLERANCE_PT: f32 = 0.15;
 pub const MAX_VERTICES_PER_ANNOTATION: usize = 192;
 pub const MIN_RADIUS_PT: f32 = 0.15;
@@ -282,6 +282,17 @@ mod tests {
         let simplified = simplify_ring(&polygon, 0.15, 32);
         assert!(simplified.len() <= 32);
         assert!(simplified.len() >= 3);
+    }
+
+    #[test]
+    fn pressure_range_has_strong_taper() {
+        let base = 10.0;
+        let low = radius_for(base, 0.2);
+        let high = radius_for(base, 0.8);
+        // 0.2+0.8p gives a 0.48*base difference between light and heavy.
+        assert!((high - low) / base > 0.45, "low={low} high={high}");
+        assert!(low < base * 0.4);
+        assert!(high > base * 0.8);
     }
 
     #[test]

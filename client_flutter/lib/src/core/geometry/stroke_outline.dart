@@ -6,9 +6,8 @@
 /// same algorithm on the client removes that edge case and makes the on-screen
 /// ink match the baked annotation.
 ///
-/// This is a pure-Dart port of `client/src/engine/render/strokeOutline.ts`. It
-/// intentionally avoids `dart:ui`: geometry comes back as [Pt] values and the
-/// live path can be traced into any [PathSink].
+/// This implementation intentionally avoids `dart:ui`: geometry comes back as
+/// [Pt] values and the live path can be traced into any [PathSink].
 library;
 
 // Protocol constants mirror the upstream TypeScript names.
@@ -20,7 +19,7 @@ import '../model/ink.dart';
 import 'coord_transformer.dart';
 
 /// Fraction of the base radius modulated by pressure.
-const double INK_THINNING = 0.6;
+const double INK_THINNING = 0.8;
 
 /// Smallest rendered radius, in PDF points.
 const double MIN_RADIUS_PT = 0.15;

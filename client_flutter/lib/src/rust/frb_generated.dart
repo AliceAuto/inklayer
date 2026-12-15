@@ -713,8 +713,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TextView dco_decode_text_view(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 10)
-      throw Exception('unexpected arr length: expect 10 but see ${arr.length}');
+    if (arr.length != 11)
+      throw Exception('unexpected arr length: expect 11 but see ${arr.length}');
     return TextView(
       id: dco_decode_String(arr[0]),
       page: dco_decode_u_32(arr[1]),
@@ -726,6 +726,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       text: dco_decode_String(arr[7]),
       created: dco_decode_i_64(arr[8]),
       author: dco_decode_String(arr[9]),
+      rotation: dco_decode_f_32(arr[10]),
     );
   }
 
@@ -953,6 +954,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_text = sse_decode_String(deserializer);
     var var_created = sse_decode_i_64(deserializer);
     var var_author = sse_decode_String(deserializer);
+    var var_rotation = sse_decode_f_32(deserializer);
     return TextView(
       id: var_id,
       page: var_page,
@@ -964,6 +966,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       text: var_text,
       created: var_created,
       author: var_author,
+      rotation: var_rotation,
     );
   }
 
@@ -1192,6 +1195,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.text, serializer);
     sse_encode_i_64(self.created, serializer);
     sse_encode_String(self.author, serializer);
+    sse_encode_f_32(self.rotation, serializer);
   }
 
   @protected

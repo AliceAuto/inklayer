@@ -34,6 +34,19 @@
                 <category android:name="android.intent.category.BROWSABLE"/>
                 <data android:scheme="vesselpdf" android:host="open"/>
                 <data android:scheme="inklayer" android:host="open"/>
+                <data android:scheme="vesselpdf" android:host="edit"/>
+                <data android:scheme="inklayer" android:host="edit"/>
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:mimeType="application/pdf"/>
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:mimeType="application/pdf"/>
             </intent-filter>
         </activity>
         <!-- Don't delete the meta-data below.

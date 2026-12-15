@@ -1,6 +1,7 @@
 //! WebSocket session: `inklayer.v1` handshake, CRDT updates, awareness and the
 //! server-side downward event stream.
 
+use crate::auth::AuthUser;
 use crate::state::AppState;
 pub mod frame;
 pub mod protocol;
@@ -10,8 +11,9 @@ use self::frame::{decode as decode_frame, encode as encode_frame, Frame};
 use self::protocol::{Ack, DocEvent, Hello, Welcome};
 use crate::sync_hub::ServerFrame;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, State};
-use axum::response::Response;
+use axum::extract::{Extension, Path, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use std::sync::Arc;
@@ -21,9 +23,13 @@ use tokio::time::{interval, timeout, MissedTickBehavior};
 
 pub async fn handler(
     State(state): State<Arc<AppState>>,
+    Extension(auth): Extension<AuthUser>,
     Path(doc_id): Path<String>,
     ws: WebSocketUpgrade,
 ) -> Response {
+    if !state.doc_owned(&auth.user_id, &doc_id).await {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     ws.protocols(["inklayer.v1"])
         .on_upgrade(move |socket| session(state, doc_id, socket))
 }
@@ -102,18 +108,8 @@ async fn session(state: Arc<AppState>, doc_id: String, socket: WebSocket) {
 
     let mut server_seq: u32 = 1;
     let epoch = slot.meta.read().await.epoch;
-    let mut versions = Vec::new();
-    if let Some(version) = crate::api::releases::latest_version_for(&state.config, "desktop").await
-    {
-        versions.push(version);
-    }
     if let Some(version) = crate::api::releases::latest_version_for(&state.config, "flutter").await
     {
-        if !versions.iter().any(|existing| existing == &version) {
-            versions.push(version);
-        }
-    }
-    for version in versions {
         let event = DocEvent {
             epoch,
             kind: protocol::doc_event::UPDATE_AVAILABLE,

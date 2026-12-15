@@ -66,6 +66,12 @@ if (!fast) {
   run("contracts", process.execPath, [join(root, "scripts", "contracts-check.mjs")]);
 }
 
+run(
+  "obsidian interaction tests",
+  process.execPath,
+  [join(root, "obsidian-plugin", "test", "interaction.test.cjs")],
+);
+
 run("flutter analyze", flutter, ["analyze"], client);
 run("flutter test", flutter, ["test"], client);
 console.log("\n[verify] OK");

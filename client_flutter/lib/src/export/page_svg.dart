@@ -3,6 +3,7 @@
 library;
 
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import '../core/geometry/coord_transformer.dart';
@@ -54,15 +55,22 @@ String buildPageSvg({
       'fill-opacity="${_n(alpha.clamp(0, 1))}"/>',
     );
   }
+  final matrix = transformer.canonicalMatrix();
+  final pageAngle = math.atan2(matrix.b, matrix.a);
   for (final text in texts) {
     final screen = transformer.canonicalToScreen(text.x, text.y);
     final rgb = (text.color >> 8) & 0xffffff;
     final alpha = (text.color & 0xff) / 255;
     final baseline = screen.y + text.fontSize * 0.92;
+    final rotation = (pageAngle - text.rotation) * 180 / math.pi;
+    final transform = rotation.abs() > 0.001
+        ? ' transform="rotate(${_n(rotation)} ${_n(screen.x)} ${_n(screen.y)})"'
+        : '';
     buffer.writeln(
       '<text x="${_n(screen.x)}" y="${_n(baseline)}" '
       'font-size="${_n(text.fontSize)}" '
       'font-family="sans-serif" '
+      '$transform'
       'fill="#${rgb.toRadixString(16).padLeft(6, '0')}" '
       'fill-opacity="${_n(alpha.clamp(0, 1))}">'
       '${const HtmlEscape().convert(text.text)}</text>',

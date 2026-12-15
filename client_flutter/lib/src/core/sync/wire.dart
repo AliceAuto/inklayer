@@ -1,7 +1,7 @@
 /// `inklayer.v1` binary frame codec (client side).
 ///
-/// Mirrors `contracts/protocol.json` and `client/src/sync/frames.ts`; keep byte
-/// layouts in sync. All multi-byte integers are big-endian.
+/// Mirrors `contracts/protocol.json`; keep byte layouts in sync. All
+/// multi-byte integers are big-endian.
 library;
 
 // Protocol constants mirror the upstream TypeScript/protocol names.

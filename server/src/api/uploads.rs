@@ -5,10 +5,13 @@
 //! state is in memory for the duration of one upload; a server restart simply
 //! makes the client start a new upload.
 
+use crate::auth::AuthUser;
 use crate::error::ApiError;
 use crate::state::AppState;
+use crate::vaults;
 use axum::body::Bytes;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Extension, Path, Query, State};
+use axum::http::HeaderMap;
 use axum::Json;
 use dashmap::DashMap;
 use serde::Deserialize;
@@ -24,11 +27,15 @@ pub const MAX_CHUNK_BYTES: usize = 16 * 1024 * 1024;
 const UPLOAD_TTL: Duration = Duration::from_secs(3600);
 
 struct UploadState {
+    owner_id: String,
+    vault_id: Option<String>,
     name: Option<String>,
     temp: PathBuf,
     total: u64,
     received: u64,
     replace: bool,
+    /// Client file mtime (unix ms) for single-user last-write-wins arbitration.
+    modified_ms: Option<i64>,
     created: Instant,
 }
 
@@ -44,6 +51,8 @@ pub struct InitUpload {
     pub name: Option<String>,
     pub total_bytes: u64,
     pub replace: Option<bool>,
+    /// Local file modification time (unix ms); older replaces are superseded.
+    pub modified_ms: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -53,8 +62,11 @@ pub struct OffsetQuery {
 
 pub async fn init(
     State(state): State<Arc<AppState>>,
+    Extension(auth): Extension<AuthUser>,
+    headers: HeaderMap,
     Json(body): Json<InitUpload>,
 ) -> Result<Json<Value>, ApiError> {
+    let vault = super::vaults::resolve_optional(&state, &auth.user_id, &headers).await?;
     if body.total_bytes == 0 {
         return Err(ApiError::BadRequest(
             "total_bytes must be positive".to_string(),
@@ -79,11 +91,14 @@ pub async fn init(
     uploads().insert(
         id.clone(),
         Arc::new(Mutex::new(UploadState {
+            owner_id: auth.user_id.clone(),
+            vault_id: vault.map(|row| row.vault_id),
             name: body.name,
             temp,
             total: body.total_bytes,
             received: 0,
             replace: body.replace.unwrap_or(false),
+            modified_ms: body.modified_ms,
             created: Instant::now(),
         })),
     );
@@ -95,12 +110,18 @@ pub async fn init(
     })))
 }
 
-pub async fn status(Path(upload_id): Path<String>) -> Result<Json<Value>, ApiError> {
+pub async fn status(
+    Extension(auth): Extension<AuthUser>,
+    Path(upload_id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
     let entry = uploads()
         .get(&upload_id)
         .map(|entry| entry.value().clone())
         .ok_or_else(|| ApiError::NotFound(format!("upload {upload_id} not found")))?;
     let state = entry.lock().await;
+    if state.owner_id != auth.user_id {
+        return Err(ApiError::NotFound(format!("upload {upload_id} not found")));
+    }
     Ok(Json(json!({
         "upload_id": upload_id,
         "received": state.received,
@@ -110,6 +131,7 @@ pub async fn status(Path(upload_id): Path<String>) -> Result<Json<Value>, ApiErr
 }
 
 pub async fn append(
+    Extension(auth): Extension<AuthUser>,
     Path(upload_id): Path<String>,
     Query(query): Query<OffsetQuery>,
     body: Bytes,
@@ -125,6 +147,9 @@ pub async fn append(
         .map(|entry| entry.value().clone())
         .ok_or_else(|| ApiError::NotFound(format!("upload {upload_id} not found")))?;
     let mut state = entry.lock().await;
+    if state.owner_id != auth.user_id {
+        return Err(ApiError::NotFound(format!("upload {upload_id} not found")));
+    }
     if query.offset != state.received {
         return Err(ApiError::Conflict(format!(
             "offset mismatch: expected {}, received {}",
@@ -166,21 +191,32 @@ pub async fn append(
 
 pub async fn complete(
     State(state): State<Arc<AppState>>,
+    Extension(auth): Extension<AuthUser>,
     Path(upload_id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     let entry = uploads()
         .remove(&upload_id)
         .map(|(_, entry)| entry)
         .ok_or_else(|| ApiError::NotFound(format!("upload {upload_id} not found")))?;
-    let (name, temp, total, received, replace) = {
+    let (owner_id, vault_id, name, temp, total, received, replace, modified_ms) = {
         let guard = entry.lock().await;
         (
+            guard.owner_id.clone(),
+            guard.vault_id.clone(),
             guard.name.clone(),
             guard.temp.clone(),
             guard.total,
             guard.received,
             guard.replace,
+            guard.modified_ms,
         )
+    };
+    if owner_id != auth.user_id {
+        return Err(ApiError::NotFound(format!("upload {upload_id} not found")));
+    }
+    let vault = match vault_id {
+        Some(vault_id) => vaults::get(&state.pool, &auth.user_id, &vault_id).await?,
+        None => None,
     };
     if received != total {
         let _ = tokio::fs::remove_file(&temp).await;
@@ -188,7 +224,17 @@ pub async fn complete(
             "upload incomplete: received {received} of {total}"
         )));
     }
-    match super::docs::finalize_import(&state, temp.clone(), name.as_deref(), replace).await {
+    match super::docs::finalize_import(
+        &state,
+        temp.clone(),
+        name.as_deref(),
+        replace,
+        modified_ms,
+        &auth.user_id,
+        vault.as_ref(),
+    )
+    .await
+    {
         Ok(result) => Ok(result),
         Err(error) => {
             let _ = tokio::fs::remove_file(&temp).await;
@@ -197,12 +243,22 @@ pub async fn complete(
     }
 }
 
-pub async fn abort(Path(upload_id): Path<String>) -> Result<Json<Value>, ApiError> {
+pub async fn abort(
+    Extension(auth): Extension<AuthUser>,
+    Path(upload_id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
     let entry = uploads()
-        .remove(&upload_id)
-        .map(|(_, entry)| entry)
+        .get(&upload_id)
+        .map(|entry| entry.value().clone())
         .ok_or_else(|| ApiError::NotFound(format!("upload {upload_id} not found")))?;
-    let temp = entry.lock().await.temp.clone();
+    let temp = {
+        let guard = entry.lock().await;
+        if guard.owner_id != auth.user_id {
+            return Err(ApiError::NotFound(format!("upload {upload_id} not found")));
+        }
+        guard.temp.clone()
+    };
+    uploads().remove(&upload_id);
     let _ = tokio::fs::remove_file(&temp).await;
     Ok(Json(json!({ "upload_id": upload_id, "aborted": true })))
 }
