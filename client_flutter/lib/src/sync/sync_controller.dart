@@ -235,9 +235,11 @@ class SyncController {
   }) {
     if (!_handshakeComplete || points.isEmpty || points.length > 16384) return;
     final now = DateTime.now().millisecondsSinceEpoch;
-    if (!isFinal && now - _lastLiveSentMs < 33) return;
+    // Live preview is best-effort: 20 Hz / 384 points keeps serialization
+    // off the local ink critical path while remote devices still see progress.
+    if (!isFinal && now - _lastLiveSentMs < 50) return;
     _lastLiveSentMs = now;
-    final sampled = _downsample(points, 512);
+    final sampled = _downsample(points, 384);
     try {
       _send(
         FrameType.INK_LIVE,

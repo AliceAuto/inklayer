@@ -65,6 +65,17 @@ class _ViewerPageState extends State<ViewerPage>
   String? _error;
   bool _loading = true;
   bool _exporting = false;
+  int? _uiPage;
+  int? _uiPageCount;
+  int? _uiZoomPercent;
+  ViewerTool? _uiTool;
+  bool? _uiHasSelection;
+  bool? _uiCanUndo;
+  bool? _uiTextPlacement;
+  bool? _uiPredictionEnabled;
+  String? _uiError;
+  InkSaveState? _uiSaveState;
+  SyncStatus? _uiStatus;
   String _author = 'device';
   final TextEditingController _pageInput = TextEditingController();
   final FocusNode _pageFocus = FocusNode();
@@ -151,9 +162,36 @@ class _ViewerPageState extends State<ViewerPage>
   }
 
   void _onControllerChanged() {
-    if (!mounted) return;
+    final controller = _controller;
+    if (!mounted || controller == null) return;
     _syncPageInput();
     _syncPredictionTicker();
+    final zoomPercent = (controller.zoom * 100).round();
+    final changed =
+        controller.predictionDebug ||
+        _uiPage != controller.pageIndex ||
+        _uiPageCount != controller.pageCount ||
+        _uiZoomPercent != zoomPercent ||
+        _uiTool != controller.tool ||
+        _uiHasSelection != controller.hasSelection ||
+        _uiCanUndo != controller.canUndo ||
+        _uiTextPlacement != controller.textPlacement ||
+        _uiPredictionEnabled != controller.predictionEnabled ||
+        _uiError != controller.error ||
+        _uiSaveState != controller.saveState ||
+        _uiStatus != controller.status;
+    if (!changed) return;
+    _uiPage = controller.pageIndex;
+    _uiPageCount = controller.pageCount;
+    _uiZoomPercent = zoomPercent;
+    _uiTool = controller.tool;
+    _uiHasSelection = controller.hasSelection;
+    _uiCanUndo = controller.canUndo;
+    _uiTextPlacement = controller.textPlacement;
+    _uiPredictionEnabled = controller.predictionEnabled;
+    _uiError = controller.error;
+    _uiSaveState = controller.saveState;
+    _uiStatus = controller.status;
     setState(() {});
   }
 

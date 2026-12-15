@@ -21,6 +21,14 @@
 - 系统菜单 / 拖放打开
 - 更多真实手写笔设备的延迟与掌压验收
 
+## [0.4.49] - 2026-12-14
+
+### Performance
+
+- ViewerPage 只在 UI 可见状态变化时重建：平移缩放、橡皮悬停、激光淡出、套索/选区拖动
+  不再触发整页 `setState`，底图和工具栏保持稳定。
+- 实时预览上行限流为 20 Hz / 384 点，且在帧后发送，避免序列化挤占本地湿墨帧预算。
+
 ## [0.4.48] - 2026-12-14
 
 ### Performance
@@ -274,7 +282,8 @@
 - 机器可读协议契约与架构决策记录。
 - 坐标变换、笔迹几何、同步与烘焙测试基线。
 
-[Unreleased]: https://github.com/AliceAuto/vessel-pdf/compare/v0.4.48...HEAD
+[Unreleased]: https://github.com/AliceAuto/vessel-pdf/compare/v0.4.49...HEAD
+[0.4.49]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.49
 [0.4.48]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.48
 [0.4.47]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.47
 [0.4.46]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.46
