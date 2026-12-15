@@ -43,6 +43,9 @@ pub struct InspectedFile {
     pub byte_size: u64,
     pub page_count: u32,
     pub page_box_sig: String,
+    /// Page geometry parsed during inspection; persisted with the index so the
+    /// first manifest request does not need to reparse the PDF.
+    pub pages: Vec<crate::pdf::geometry::PageBox>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -103,13 +106,16 @@ pub fn inspect_file(path: &Path, max_bytes: u64) -> Result<InspectedFile, Identi
     let pages = extract_pages(&doc)?;
     let hash = content_hash(&bytes);
     let doc_id = embedded_doc_id(&doc).unwrap_or_else(|| hash.clone());
+    let page_count = pages.len() as u32;
+    let page_box_sig = page_box_sig(&pages);
     Ok(InspectedFile {
         doc_id,
         content_hash: hash,
         path: path.to_path_buf(),
         byte_size: metadata.len(),
-        page_count: pages.len() as u32,
-        page_box_sig: page_box_sig(&pages),
+        page_count,
+        page_box_sig,
+        pages,
     })
 }
 
@@ -282,6 +288,9 @@ pub async fn upsert_doc(pool: &SqlitePool, inspected: &InspectedFile) -> sqlx::R
     .execute(pool)
     .await?;
 
+    if !inspected.pages.is_empty() {
+        replace_pages(pool, &inspected.doc_id, &inspected.pages).await?;
+    }
     get_doc(pool, &inspected.doc_id)
         .await?
         .context("doc disappeared after upsert")
@@ -476,6 +485,7 @@ mod tests {
             byte_size: 10,
             page_count: 1,
             page_box_sig: "sig".to_string(),
+            pages: Vec::new(),
         };
         let first = upsert_doc(&pool, &original).await.unwrap();
         assert_eq!(first.epoch, 0);

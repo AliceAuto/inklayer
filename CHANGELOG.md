@@ -13,6 +13,7 @@
 - Obsidian 桌面端大文件流式分块读取上传（Node fs，避免整文件进内存），移动端回退 ArrayBuffer。
 - 分块/可续传上传 API `/api/v1/uploads`（init/status/chunk/complete/abort）；
   Obsidian 插件 >8 MB 自动分块上传，失败重试并按 offset 续传。
+- 索引时直接持久化 `pages` 页框：新导入文档的第一次 manifest 无需再解析 PDF（5 页实测 2.5 ms）。
 - 渲染 worker 双队列优先级：当前页瓦片/常规裁剪优先于全页缩略图。
 - 服务端流式 PDF 上传（不把整个 body 放进内存）、持久化全页缩略图缓存、
   `/crop` 支持 0.1–6.0 缩放（页面总览缩略图从约 408 KB 降到 67 KB）。

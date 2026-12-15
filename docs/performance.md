@@ -151,3 +151,10 @@
 - 实测单页瓦片和 500 MB 缩略图接口在双队列下正常（tile p1 150 ms，crop p520 123 ms，
   manifest 24 ms，均为冷/混合场景）。
 - 仍未做：多 pdfium 子进程池、请求取消、跨重启的渲染队列持久化。
+
+## 第五轮：索引时持久化页框（2026-12-15）
+
+- `inspect_file` 已经把页框解析出来；`upsert_doc` 现在把 `pages` 一起写入 SQLite，
+  不再等第一次 manifest/tile 时重新解析整份 PDF。
+- 新导入 5 页 PDF 后第一次 manifest 从“读整份 PDF + lopdf 解析”变成 **2.5 ms**。
+- 500 MB / 520 页首次清单同样不再需要 295 ms 冷解析（解析成本前移到导入时的 inspect）。
