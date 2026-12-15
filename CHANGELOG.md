@@ -8,6 +8,12 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- 更新通道开箱可用：未设置 `INKLAYER_RELEASES_DIR` 时，若当前目录存在
+  `releases/latest-flutter.json` 自动启用 `./releases`；Docker 编排默认只读挂载
+  `./releases`；客户端更新检查失败会输出 HTTP 状态/异常日志。
+
 ## [0.4.56] - 2026-12-16
 
 ### Added

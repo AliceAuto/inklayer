@@ -17,7 +17,7 @@
 | `INKLAYER_RENDER_THREADS` | CPU 核数的一半，限制在 2–4 | pdfium 渲染线程数。 |
 | `INKLAYER_RENDER_CACHE_MB` | `256`（限制 16–2048） | 渲染缓存上限。 |
 | `INKLAYER_PDFIUM_PATH` | 空 | 包含 `pdfium.dll` / `libpdfium.so` 的目录。缺失时渲染接口 503。 |
-| `INKLAYER_RELEASES_DIR` | 空 | 客户端更新清单与安装包目录。为空时更新接口不提供内容。 |
+| `INKLAYER_RELEASES_DIR` | 空（自动发现 `./releases`） | 客户端更新清单与安装包目录。为空时若当前目录的 `releases/latest-flutter.json` 存在则自动使用 `./releases`，否则更新接口不提供内容。 |
 | `INKLAYER_ALLOW_SIGNED_PDF` | `false` | 允许对已签名 PDF 做增量写入；会破坏数字签名。 |
 | `INKLAYER_RESTRICT_TO_WATCH_ROOTS` | `false` | 为 `true` 时 `by-path` 仅允许 `watch_roots` 内的 PDF。 |
 | `INKLAYER_LOG_PATHS` | `false` | 日志中输出完整路径（默认只输出文件名）。 |

@@ -132,7 +132,8 @@ curl -s http://127.0.0.1:7801/api/v1/health
 node scripts/publish-flutter-release.mjs 0.4.56 --notes "..."
 ```
 
-把 `INKLAYER_RELEASES_DIR` 指向生成的 `releases/` 目录；用仓库自带的
+把 `INKLAYER_RELEASES_DIR` 指向生成的 `releases/` 目录；从仓库根目录直接运行服务端时，
+若 `./releases/latest-flutter.json` 存在会自动使用该目录，无需额外设置。用仓库自带的
 `docker-compose.yml` 时该目录已默认挂载到容器 `/releases`（只读），只需把清单与安装包
 放进宿主机的 `releases/`（或设置 `INKLAYER_RELEASES_HOST_DIR`）：
 

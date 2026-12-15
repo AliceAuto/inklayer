@@ -83,7 +83,14 @@ impl Config {
         let releases_dir = std::env::var("INKLAYER_RELEASES_DIR")
             .ok()
             .filter(|value| !value.is_empty())
-            .map(PathBuf::from);
+            .map(PathBuf::from)
+            .or_else(|| {
+                let default = PathBuf::from("releases");
+                default
+                    .join("latest-flutter.json")
+                    .is_file()
+                    .then_some(default)
+            });
         let allow_signed_pdf = parse_bool("INKLAYER_ALLOW_SIGNED_PDF", false);
         let owner_id = std::env::var("INKLAYER_OWNER_ID")
             .ok()
