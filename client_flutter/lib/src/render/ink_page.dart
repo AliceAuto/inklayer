@@ -28,18 +28,56 @@ class ActiveInk {
   final LiveOutline outline;
   ui.Path? _cachedPath;
   int _cachedPointCount = -1;
+  static const int _wetBucketCount = 3;
+  final List<ui.Path> _wetPaths = <ui.Path>[ui.Path(), ui.Path(), ui.Path()];
+
+  /// Number of pressure buckets used by the low-latency wet-ink renderer.
+  int get wetBucketCount => _wetBucketCount;
+
+  /// Append-only polyline bucket in canonical space. The live overlay draws
+  /// these cheap stroke paths; the exact variable-width outline is produced
+  /// when the stroke is committed.
+  ui.Path wetPath(int index) => _wetPaths[index];
+
+  double wetWidth(int index) {
+    final pressure = (index + 0.5) / _wetBucketCount;
+    return width * (0.4 + 0.6 * pressure);
+  }
+
+  double wetDotRadius(double pressure) {
+    return width * 0.5 * (0.4 + 0.6 * pressure.clamp(0.0, 1.0));
+  }
+
+  void _appendWetSegment(InkPoint previous, InkPoint point) {
+    final pressure = (previous.pressure + point.pressure) * 0.5;
+    final bucket = (pressure * _wetBucketCount).floor().clamp(
+      0,
+      _wetBucketCount - 1,
+    );
+    final path = _wetPaths[bucket];
+    path.moveTo(previous.x, previous.y);
+    path.lineTo(point.x, point.y);
+  }
 
   bool get isEmpty => points.isEmpty;
 
   void addPoint(InkPoint point) {
+    final previous = points.isEmpty ? null : points.last;
     points.add(point);
     outline.push(point);
+    if (previous != null) _appendWetSegment(previous, point);
   }
 
   void rebuildOutline() {
     outline.reset(width);
+    for (final path in _wetPaths) {
+      path.reset();
+    }
+    InkPoint? previous;
     for (final point in points) {
       outline.push(point);
+      if (previous != null) _appendWetSegment(previous, point);
+      previous = point;
     }
     _cachedPath = null;
     _cachedPointCount = -1;

@@ -21,6 +21,15 @@
 - 系统菜单 / 拖放打开
 - 更多真实手写笔设备的延迟与掌压验收
 
+## [0.4.48] - 2026-12-14
+
+### Performance
+
+- 低延迟湿墨：活动笔迹不再每帧构建完整变宽轮廓，而是按压力分 3 个桶维护只追加的
+  `ui.Path` 折线；每个新采样点 O(1) 追加两条线段，抬笔后再用 `LiveOutline` 生成精确轮廓。
+- 实时路径使用圆角描边近似压力宽度，提交后替换为精确的 PDF 对齐轮廓。
+- 长笔画实时渲染不再随采样点数增长做 O(n) Dart 轮廓计算。
+
 ## [0.4.47] - 2026-12-14
 
 ### Performance
@@ -265,7 +274,8 @@
 - 机器可读协议契约与架构决策记录。
 - 坐标变换、笔迹几何、同步与烘焙测试基线。
 
-[Unreleased]: https://github.com/AliceAuto/vessel-pdf/compare/v0.4.47...HEAD
+[Unreleased]: https://github.com/AliceAuto/vessel-pdf/compare/v0.4.48...HEAD
+[0.4.48]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.48
 [0.4.47]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.47
 [0.4.46]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.46
 [0.4.45]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.45

@@ -192,13 +192,31 @@ class InkOverlayPainter extends CustomPainter {
     if (active != null && active.points.isNotEmpty) {
       canvas.save();
       canvas.transform(_affineMatrix(matrix));
-      canvas.drawPath(
-        active.buildPath(),
-        Paint()
-          ..style = PaintingStyle.fill
-          ..isAntiAlias = true
-          ..color = colorFromRgba(active.color, active.tool.alpha),
-      );
+      final color = colorFromRgba(active.color, active.tool.alpha);
+      if (active.points.length == 1) {
+        final point = active.points.first;
+        canvas.drawCircle(
+          ui.Offset(point.x, point.y),
+          active.wetDotRadius(point.pressure),
+          Paint()
+            ..style = PaintingStyle.fill
+            ..isAntiAlias = true
+            ..color = color,
+        );
+      } else {
+        for (var bucket = 0; bucket < active.wetBucketCount; bucket += 1) {
+          canvas.drawPath(
+            active.wetPath(bucket),
+            Paint()
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = active.wetWidth(bucket)
+              ..strokeCap = StrokeCap.round
+              ..strokeJoin = StrokeJoin.round
+              ..isAntiAlias = true
+              ..color = color,
+          );
+        }
+      }
       canvas.restore();
     }
 
