@@ -869,11 +869,42 @@ class _DocumentBar extends StatelessWidget {
   }
 }
 
-class _PageOverviewDialog extends StatelessWidget {
+class _PageOverviewDialog extends StatefulWidget {
   const _PageOverviewDialog({required this.controller, required this.manifest});
 
   final ViewerController controller;
   final DocManifest manifest;
+
+  @override
+  State<_PageOverviewDialog> createState() => _PageOverviewDialogState();
+}
+
+class _PageOverviewDialogState extends State<_PageOverviewDialog> {
+  late final ScrollController _scrollController;
+
+  @override
+  void initState() {
+    super.initState();
+    _scrollController = ScrollController();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scrollController.hasClients) return;
+      final width = MediaQuery.sizeOf(context).width.clamp(280.0, 760.0);
+      final available = width - 64;
+      final columns = (available / 162.0).ceil().clamp(1, 20);
+      final row = (widget.controller.pageIndex - 1) ~/ columns;
+      final target = (row * 202.0).clamp(
+        0.0,
+        _scrollController.position.maxScrollExtent,
+      );
+      _scrollController.jumpTo(target);
+    });
+  }
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
 
   String _thumbnailUrl(ManifestPage page) {
     final crop = page.cropbox;
@@ -883,11 +914,11 @@ class _PageOverviewDialog extends StatelessWidget {
       crop[2] - crop[0],
       crop[3] - crop[1],
     ].map((value) => value.toStringAsFixed(2)).join(',');
-    final base = controller.serverUrl.replaceAll(RegExp(r'/+$'), '');
+    final base = widget.controller.serverUrl.replaceAll(RegExp(r'/+$'), '');
     final token = kIsWeb
-        ? '&token=${Uri.encodeQueryComponent(controller.token)}'
+        ? '&token=${Uri.encodeQueryComponent(widget.controller.token)}'
         : '';
-    return '$base/api/v1/docs/${controller.docId}/crop'
+    return '$base/api/v1/docs/${widget.controller.docId}/crop'
         '?page=${page.index}&rect=$rect&scale=0.22&format=png&ink=0&bg=white$token';
   }
 
@@ -902,21 +933,22 @@ class _PageOverviewDialog extends StatelessWidget {
         width: width.clamp(280.0, 760.0) - 64,
         height: 540,
         child: GridView.builder(
+          controller: _scrollController,
           gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
             maxCrossAxisExtent: 150,
             mainAxisExtent: 190,
             crossAxisSpacing: 12,
             mainAxisSpacing: 12,
           ),
-          itemCount: manifest.pages.length,
+          itemCount: widget.manifest.pages.length,
           itemBuilder: (context, index) {
-            final page = manifest.pages[index];
-            final selected = page.index == controller.pageIndex;
+            final page = widget.manifest.pages[index];
+            final selected = page.index == widget.controller.pageIndex;
             return InkWell(
               borderRadius: BorderRadius.circular(8),
               onTap: () {
                 Navigator.of(context).pop();
-                controller.goToPage(page.index);
+                widget.controller.goToPage(page.index);
               },
               child: Column(
                 children: [
@@ -939,7 +971,8 @@ class _PageOverviewDialog extends StatelessWidget {
                         headers: kIsWeb
                             ? null
                             : <String, String>{
-                                'Authorization': 'Bearer ${controller.token}',
+                                'Authorization':
+                                    'Bearer ${widget.controller.token}',
                               },
                         fit: BoxFit.contain,
                         filterQuality: FilterQuality.medium,

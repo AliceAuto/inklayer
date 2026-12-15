@@ -17,6 +17,7 @@
 | [security-model.md](security-model.md) | 所有部署者 | 威胁模型、认证边界、加固清单 |
 | [troubleshooting.md](troubleshooting.md) | 遇到问题的人 | 连接、渲染、文本、构建与同步故障 |
 | [handwriting-acceptance.md](handwriting-acceptance.md) | 真机验收 | 手写质量、掌压、保存与性能清单 |
+| [performance.md](performance.md) | 性能 / 大文档 | 500 页压测、渲染缓存与客户端渲染优化 |
 
 ## 开发
 

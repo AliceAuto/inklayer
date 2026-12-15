@@ -93,6 +93,15 @@ struct PageImageKey {
 
 type PageCache = Cache<PageImageKey, Arc<RgbaImage>>;
 
+/// One parsed PDF kept on the render thread. Page thumbnails for a large PDF
+/// would otherwise reload and reparse the whole file for every page.
+struct DocEntry {
+    path: PathBuf,
+    epoch: u32,
+    ink_rev: u64,
+    document: PdfDocument<'static>,
+}
+
 pub struct RenderPool {
     senders: Vec<Sender<Job>>,
     next: AtomicUsize,
@@ -244,6 +253,11 @@ impl RenderPool {
 
 fn worker_loop(pdfium: Pdfium, receiver: Receiver<Job>, cache_bytes: u64) {
     tracing::info!("render worker ready");
+    // The worker owns the process-global Pdfium for its whole lifetime. Leaking
+    // the handle lets the parsed-document cache hold `PdfDocument<'static>`
+    // without a self-referential struct.
+    let pdfium: &'static Pdfium = Box::leak(Box::new(pdfium));
+    let mut doc_cache: Option<DocEntry> = None;
     let page_cache: PageCache = Cache::builder()
         .weigher(|_key: &PageImageKey, image: &Arc<RgbaImage>| {
             (image.width() as u64)
@@ -267,8 +281,9 @@ fn worker_loop(pdfium: Pdfium, receiver: Receiver<Job>, cache_bytes: u64) {
                 reply,
             } => {
                 let result = tile_job(
-                    &pdfium,
+                    pdfium,
                     &page_cache,
+                    &mut doc_cache,
                     &path,
                     page,
                     epoch,
@@ -294,8 +309,9 @@ fn worker_loop(pdfium: Pdfium, receiver: Receiver<Job>, cache_bytes: u64) {
                 reply,
             } => {
                 let result = crop_job(
-                    &pdfium,
+                    pdfium,
                     &page_cache,
+                    &mut doc_cache,
                     &path,
                     page,
                     epoch,
@@ -315,8 +331,9 @@ fn worker_loop(pdfium: Pdfium, receiver: Receiver<Job>, cache_bytes: u64) {
 
 #[allow(clippy::too_many_arguments)]
 fn tile_job(
-    pdfium: &Pdfium,
+    pdfium: &'static Pdfium,
     page_cache: &PageCache,
+    doc_cache: &mut Option<DocEntry>,
     path: &Path,
     page: u32,
     epoch: u32,
@@ -332,7 +349,7 @@ fn tile_job(
     // CRDT stroke layer, so baking annotations into the tile would double-draw
     // (and ghost at sub-pixel scale). `/crop` keeps annotations for Obsidian.
     let image = cached_page_image(
-        pdfium, page_cache, path, page, epoch, 0, render_w, render_h, false, false,
+        pdfium, page_cache, doc_cache, path, page, epoch, 0, render_w, render_h, false, false,
     )?;
     let full_w = (display_width_pt * scale).ceil().max(1.0);
     let full_h = (display_height_pt * scale).ceil().max(1.0);
@@ -371,8 +388,9 @@ fn tile_job(
 
 #[allow(clippy::too_many_arguments)]
 fn crop_job(
-    pdfium: &Pdfium,
+    pdfium: &'static Pdfium,
     page_cache: &PageCache,
+    doc_cache: &mut Option<DocEntry>,
     path: &Path,
     page: u32,
     epoch: u32,
@@ -392,6 +410,7 @@ fn crop_job(
     let image = cached_page_image(
         pdfium,
         page_cache,
+        doc_cache,
         path,
         page,
         epoch,
@@ -427,8 +446,9 @@ fn crop_job(
 /// bakes append bytes but must not invalidate annotation-free tile renders.
 #[allow(clippy::too_many_arguments)]
 fn cached_page_image(
-    pdfium: &Pdfium,
+    pdfium: &'static Pdfium,
     cache: &PageCache,
+    doc_cache: &mut Option<DocEntry>,
     path: &Path,
     page: u32,
     epoch: u32,
@@ -454,8 +474,11 @@ fn cached_page_image(
     let started = Instant::now();
     let image = Arc::new(render_page_image(
         pdfium,
+        doc_cache,
         path,
         page,
+        epoch,
+        ink_rev,
         render_w,
         render_h,
         transparent,
@@ -476,17 +499,36 @@ fn cached_page_image(
 
 #[allow(clippy::too_many_arguments)]
 fn render_page_image(
-    pdfium: &Pdfium,
+    pdfium: &'static Pdfium,
+    doc_cache: &mut Option<DocEntry>,
     path: &Path,
     page: u32,
+    epoch: u32,
+    ink_rev: u64,
     render_w: u32,
     render_h: u32,
     transparent: bool,
     annotations: bool,
 ) -> Result<RgbaImage, RenderError> {
-    let document = pdfium
-        .load_pdf_from_file(path, None)
-        .map_err(RenderError::Pdfium)?;
+    let reused = doc_cache
+        .as_ref()
+        .map(|entry| entry.path == path && entry.epoch == epoch && entry.ink_rev == ink_rev)
+        .unwrap_or(false);
+    if !reused {
+        let document = pdfium
+            .load_pdf_from_file(path, None)
+            .map_err(RenderError::Pdfium)?;
+        *doc_cache = Some(DocEntry {
+            path: path.to_path_buf(),
+            epoch,
+            ink_rev,
+            document,
+        });
+    }
+    let document = &doc_cache
+        .as_ref()
+        .expect("document cache populated above")
+        .document;
     let page_index = page.checked_sub(1).ok_or(RenderError::PageNotFound(page))? as u16;
     let page = document
         .pages()

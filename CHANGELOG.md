@@ -21,6 +21,16 @@
 - 系统菜单 / 拖放打开
 - 更多真实手写笔设备的延迟与掌压验收
 
+## [0.4.53] - 2026-12-15
+
+### Performance
+
+- 500 页 PDF 压测：manifest 37 ms/75 KB，单页瓦片 52–128 ms，缩略图 22–34 ms。
+- 渲染 worker 新增 `PdfDocument` 缓存（path + epoch + ink_rev）：连续页面缩略图不再重复
+  读取/解析整个 PDF；第 2 页起缩略图从 25–45 ms 降到 22–26 ms。
+- 页面总览打开时自动滚动到当前页，500 页文档不再从第 1 页开始找。
+- 新增 `docs/performance.md` 记录压测数据、缓存策略和后续项。
+
 ## [0.4.52] - 2026-12-15
 
 ### Added
@@ -313,7 +323,8 @@
 - 机器可读协议契约与架构决策记录。
 - 坐标变换、笔迹几何、同步与烘焙测试基线。
 
-[Unreleased]: https://github.com/AliceAuto/vessel-pdf/compare/v0.4.52...HEAD
+[Unreleased]: https://github.com/AliceAuto/vessel-pdf/compare/v0.4.53...HEAD
+[0.4.53]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.53
 [0.4.52]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.52
 [0.4.51]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.51
 [0.4.50]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.50
