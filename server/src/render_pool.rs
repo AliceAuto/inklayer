@@ -102,6 +102,15 @@ struct DocEntry {
     document: PdfDocument<'static>,
 }
 
+/// Tile renders exclude annotations and key on epoch only; crop renders include
+/// annotations and key on epoch + ink_rev. Keep one slot each so alternating
+/// tile/crop requests on a large PDF do not evict and reparse the same file.
+#[derive(Default)]
+struct DocCache {
+    tiles: Option<DocEntry>,
+    annotations: Option<DocEntry>,
+}
+
 pub struct RenderPool {
     senders: Vec<Sender<Job>>,
     next: AtomicUsize,
@@ -257,7 +266,7 @@ fn worker_loop(pdfium: Pdfium, receiver: Receiver<Job>, cache_bytes: u64) {
     // the handle lets the parsed-document cache hold `PdfDocument<'static>`
     // without a self-referential struct.
     let pdfium: &'static Pdfium = Box::leak(Box::new(pdfium));
-    let mut doc_cache: Option<DocEntry> = None;
+    let mut doc_cache = DocCache::default();
     let page_cache: PageCache = Cache::builder()
         .weigher(|_key: &PageImageKey, image: &Arc<RgbaImage>| {
             (image.width() as u64)
@@ -333,7 +342,7 @@ fn worker_loop(pdfium: Pdfium, receiver: Receiver<Job>, cache_bytes: u64) {
 fn tile_job(
     pdfium: &'static Pdfium,
     page_cache: &PageCache,
-    doc_cache: &mut Option<DocEntry>,
+    doc_cache: &mut DocCache,
     path: &Path,
     page: u32,
     epoch: u32,
@@ -390,7 +399,7 @@ fn tile_job(
 fn crop_job(
     pdfium: &'static Pdfium,
     page_cache: &PageCache,
-    doc_cache: &mut Option<DocEntry>,
+    doc_cache: &mut DocCache,
     path: &Path,
     page: u32,
     epoch: u32,
@@ -448,7 +457,7 @@ fn crop_job(
 fn cached_page_image(
     pdfium: &'static Pdfium,
     cache: &PageCache,
-    doc_cache: &mut Option<DocEntry>,
+    doc_cache: &mut DocCache,
     path: &Path,
     page: u32,
     epoch: u32,
@@ -500,7 +509,7 @@ fn cached_page_image(
 #[allow(clippy::too_many_arguments)]
 fn render_page_image(
     pdfium: &'static Pdfium,
-    doc_cache: &mut Option<DocEntry>,
+    doc_cache: &mut DocCache,
     path: &Path,
     page: u32,
     epoch: u32,
@@ -510,22 +519,30 @@ fn render_page_image(
     transparent: bool,
     annotations: bool,
 ) -> Result<RgbaImage, RenderError> {
-    let reused = doc_cache
+    let effective_ink_rev = if annotations { ink_rev } else { 0 };
+    let slot = if annotations {
+        &mut doc_cache.annotations
+    } else {
+        &mut doc_cache.tiles
+    };
+    let reused = slot
         .as_ref()
-        .map(|entry| entry.path == path && entry.epoch == epoch && entry.ink_rev == ink_rev)
+        .map(|entry| {
+            entry.path == path && entry.epoch == epoch && entry.ink_rev == effective_ink_rev
+        })
         .unwrap_or(false);
     if !reused {
         let document = pdfium
             .load_pdf_from_file(path, None)
             .map_err(RenderError::Pdfium)?;
-        *doc_cache = Some(DocEntry {
+        *slot = Some(DocEntry {
             path: path.to_path_buf(),
             epoch,
-            ink_rev,
+            ink_rev: effective_ink_rev,
             document,
         });
     }
-    let document = &doc_cache
+    let document = &slot
         .as_ref()
         .expect("document cache populated above")
         .document;
