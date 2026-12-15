@@ -15,7 +15,7 @@ import '../core/geometry/coord_transformer.dart';
 import '../core/model/ink.dart';
 
 class NativeInkOverlay {
-  NativeInkOverlay({required this.onCommit}) {
+  NativeInkOverlay({required this.onCommit, this.onLive}) {
     if (_supported) {
       _channel.setMethodCallHandler(_handle);
     }
@@ -28,7 +28,8 @@ class NativeInkOverlay {
   static bool get _supported =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
-  final void Function(List<InkPoint> points) onCommit;
+  final void Function(List<InkPoint> points, String? strokeId) onCommit;
+  final void Function(String strokeId, List<InkPoint> points)? onLive;
   bool _failed = false;
 
   bool get available => _supported && !_failed;
@@ -65,11 +66,8 @@ class NativeInkOverlay {
     }
   }
 
-  Future<void> _handle(MethodCall call) async {
-    if (call.method != 'commitStroke') return;
-    final args = call.arguments;
-    final raw = args is Map ? args['points'] : null;
-    if (raw is! List) return;
+  List<InkPoint> _decode(Object? raw) {
+    if (raw is! List) return const <InkPoint>[];
     final points = <InkPoint>[];
     for (var index = 0; index + 3 < raw.length; index += 4) {
       final x = (raw[index] as num?)?.toDouble();
@@ -86,7 +84,22 @@ class NativeInkOverlay {
         ),
       );
     }
-    if (points.isNotEmpty) onCommit(points);
+    return points;
+  }
+
+  Future<void> _handle(MethodCall call) async {
+    final args = call.arguments;
+    if (args is! Map) return;
+    final points = _decode(args['points']);
+    if (points.isEmpty) return;
+    final strokeId = args['strokeId']?.toString();
+    if (call.method == 'commitStroke') {
+      onCommit(points, strokeId);
+    } else if (call.method == 'liveStroke' &&
+        strokeId != null &&
+        strokeId.isNotEmpty) {
+      onLive?.call(strokeId, points);
+    }
   }
 
   void dispose() {

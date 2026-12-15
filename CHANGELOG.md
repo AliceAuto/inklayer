@@ -21,6 +21,14 @@
 - 系统菜单 / 拖放打开
 - 更多真实手写笔设备的延迟与掌压验收
 
+## [0.4.51] - 2026-12-15
+
+### Added
+
+- Android 原生湿墨 overlay 增加实时上行：约 20 Hz 把已采样点通过 MethodChannel 交给 Dart，
+  复用现有 `INK_LIVE` 广播；其他设备在抬笔前也能看到原生笔迹。
+- 原生 live 与最终 commit 使用同一个 strokeId，远端不会出现重复/孤立 live 笔画。
+
 ## [0.4.50] - 2026-12-15
 
 ### Added
@@ -293,7 +301,8 @@
 - 机器可读协议契约与架构决策记录。
 - 坐标变换、笔迹几何、同步与烘焙测试基线。
 
-[Unreleased]: https://github.com/AliceAuto/vessel-pdf/compare/v0.4.50...HEAD
+[Unreleased]: https://github.com/AliceAuto/vessel-pdf/compare/v0.4.51...HEAD
+[0.4.51]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.51
 [0.4.50]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.50
 [0.4.49]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.49
 [0.4.48]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.48

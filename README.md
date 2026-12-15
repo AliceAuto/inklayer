@@ -201,7 +201,7 @@ CI 在 [.github/workflows/verify.yml](.github/workflows/verify.yml) 中执行同
 
 ## 状态
 
-当前 **MVP 0.4.50**：Flutter 客户端已覆盖连接、文档库、PDF 瓦片、压感书写、
+当前 **MVP 0.4.51**：Flutter 客户端已覆盖连接、文档库、PDF 瓦片、压感书写、
 橡皮/撤销、文本、CRDT 同步、跨设备按页打开、端侧预测自校准与自托管更新。
 
 已知限制：

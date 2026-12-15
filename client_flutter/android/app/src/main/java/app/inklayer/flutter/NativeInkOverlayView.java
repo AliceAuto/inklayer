@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import io.flutter.plugin.common.MethodChannel;
 
@@ -51,6 +52,8 @@ public class NativeInkOverlayView extends View {
     private double lastX = 0, lastY = 0, lastP = 0.5;
     private double firstX = 0, firstY = 0, firstP = 0.5;
     private long downTimeMs = 0;
+    private long lastLiveMs = 0;
+    private String strokeId = "";
 
     public NativeInkOverlayView(Context context, MethodChannel channel) {
         super(context);
@@ -139,6 +142,8 @@ public class NativeInkOverlayView extends View {
             active = true;
             clearStroke();
             downTimeMs = event.getEventTime();
+            lastLiveMs = 0;
+            strokeId = UUID.randomUUID().toString();
             appendSample(
                     event.getX(),
                     event.getY(),
@@ -169,6 +174,7 @@ public class NativeInkOverlayView extends View {
                     event.getY(),
                     event.getPressure(),
                     event.getEventTime());
+            maybeSendLive(event.getEventTime());
             invalidate();
             return true;
         }
@@ -254,9 +260,46 @@ public class NativeInkOverlayView extends View {
         points.add((double) t);
     }
 
+    private ArrayList<Double> liveSample() {
+        final int count = points.size() / 4;
+        if (count <= 384) {
+            return new ArrayList<>(points);
+        }
+        final ArrayList<Double> out = new ArrayList<>(384 * 4);
+        final double stride = (double) (count - 1) / 383.0;
+        for (int index = 0; index < 383; index++) {
+            final int source = (int) Math.floor(index * stride) * 4;
+            out.add(points.get(source));
+            out.add(points.get(source + 1));
+            out.add(points.get(source + 2));
+            out.add(points.get(source + 3));
+        }
+        final int last = (count - 1) * 4;
+        out.add(points.get(last));
+        out.add(points.get(last + 1));
+        out.add(points.get(last + 2));
+        out.add(points.get(last + 3));
+        return out;
+    }
+
+    private void maybeSendLive(long eventTimeMs) {
+        if (channel == null || !active || points.size() < 8) {
+            return;
+        }
+        if (lastLiveMs != 0 && eventTimeMs - lastLiveMs < 50) {
+            return;
+        }
+        lastLiveMs = eventTimeMs;
+        final Map<String, Object> args = new HashMap<>();
+        args.put("strokeId", strokeId);
+        args.put("points", liveSample());
+        channel.invokeMethod("liveStroke", args);
+    }
+
     private void finishStroke(boolean commit) {
         if (commit && hasPoint && !points.isEmpty() && channel != null) {
             final Map<String, Object> args = new HashMap<>();
+            args.put("strokeId", strokeId);
             args.put("points", new ArrayList<>(points));
             channel.invokeMethod("commitStroke", args);
         }

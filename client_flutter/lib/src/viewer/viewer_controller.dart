@@ -1912,8 +1912,31 @@ class ViewerController extends ChangeNotifier {
     });
   }
 
+  /// Forward native-overlay live points to remote peers without touching the
+  /// local ink model (the overlay already draws them).
+  void updateNativeLiveStroke(String strokeId, List<InkPoint> points) {
+    if (readOnly || points.isEmpty) return;
+    final tool = switch (_tool) {
+      ViewerTool.pen || ViewerTool.shape => Tool.pen,
+      ViewerTool.highlighter => Tool.highlighter,
+      ViewerTool.marker => Tool.marker,
+      ViewerTool.eraser => Tool.pen,
+      ViewerTool.lasso => Tool.pen,
+      ViewerTool.laser => Tool.pen,
+    };
+    _sync?.sendLiveStroke(
+      strokeIdHex: strokeId,
+      page: _pageIndex,
+      tool: tool,
+      width: brushes.widthFor(_tool),
+      color: brushes.colorFor(_tool),
+      points: points,
+      isFinal: false,
+    );
+  }
+
   /// Commit a stroke drawn by the native overlay. Points are already canonical.
-  void commitNativeStroke(List<InkPoint> points) {
+  void commitNativeStroke(List<InkPoint> points, [String? strokeId]) {
     if (readOnly || points.isEmpty || _active != null) return;
     final tool = switch (_tool) {
       ViewerTool.pen || ViewerTool.shape => Tool.pen,
@@ -1925,7 +1948,9 @@ class ViewerController extends ChangeNotifier {
     };
     final now = DateTime.now().millisecondsSinceEpoch;
     final active = ActiveInk(
-      id: const Uuid().v7(),
+      id: (strokeId != null && strokeId.isNotEmpty)
+          ? strokeId
+          : const Uuid().v7(),
       tool: tool,
       color: brushes.colorFor(_tool),
       width: brushes.widthFor(_tool),
