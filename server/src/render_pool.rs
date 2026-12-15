@@ -113,6 +113,7 @@ struct DocCache {
 
 pub struct RenderPool {
     senders: Vec<Sender<Job>>,
+    low_senders: Vec<Sender<Job>>,
     next: AtomicUsize,
     availability: Result<(), String>,
 }
@@ -123,7 +124,9 @@ impl RenderPool {
         // process-global, non-Send library, so all rendering is serialized on
         // one thread in this build.
         let mut senders = Vec::new();
+        let mut low_senders = Vec::new();
         let (job_tx, job_rx) = mpsc::channel::<Job>();
+        let (low_tx, low_rx) = mpsc::channel::<Job>();
         let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
         let dir = library_dir.map(Path::to_path_buf);
         match std::thread::Builder::new()
@@ -131,7 +134,7 @@ impl RenderPool {
             .spawn(move || match bind_pdfium(dir.as_deref()) {
                 Ok(pdfium) => {
                     let _ = ready_tx.send(Ok(()));
-                    worker_loop(pdfium, job_rx, cache_bytes);
+                    worker_loop(pdfium, job_rx, low_rx, cache_bytes);
                 }
                 Err(error) => {
                     let _ = ready_tx.send(Err(error));
@@ -141,6 +144,7 @@ impl RenderPool {
             Err(error) => {
                 return Self {
                     senders: Vec::new(),
+                    low_senders: Vec::new(),
                     next: AtomicUsize::new(0),
                     availability: Err(error.to_string()),
                 };
@@ -155,11 +159,15 @@ impl RenderPool {
             Ok(Err(error)) => Err(error),
             Err(_) => Err("timed out initializing pdfium".to_string()),
         };
+        if availability.is_ok() {
+            low_senders.push(low_tx);
+        }
         if let Err(error) = &availability {
             tracing::warn!(%error, "pdfium unavailable; tile and crop endpoints will return 503");
         }
         Self {
             senders,
+            low_senders,
             next: AtomicUsize::new(0),
             availability,
         }
@@ -193,7 +201,7 @@ impl RenderPool {
             tile_y,
             reply: reply_tx,
         };
-        self.send_job(job)?;
+        self.send_job(job, false)?;
         match reply_rx.recv_timeout(JOB_TIMEOUT) {
             Ok(Reply::Tile(result)) => result,
             Ok(Reply::Crop(_)) => Err(RenderError::InternalMismatch),
@@ -232,7 +240,8 @@ impl RenderPool {
             annotations,
             reply: reply_tx,
         };
-        self.send_job(job)?;
+        let low_priority = job_is_thumbnail(&job);
+        self.send_job(job, low_priority)?;
         match reply_rx.recv_timeout(JOB_TIMEOUT) {
             Ok(Reply::Crop(result)) => result,
             Ok(Reply::Tile(_)) => Err(RenderError::InternalMismatch),
@@ -243,8 +252,13 @@ impl RenderPool {
         }
     }
 
-    fn send_job(&self, job: Job) -> Result<(), RenderError> {
-        if self.senders.is_empty() {
+    fn send_job(&self, job: Job, low_priority: bool) -> Result<(), RenderError> {
+        let senders = if low_priority {
+            &self.low_senders
+        } else {
+            &self.senders
+        };
+        if senders.is_empty() {
             return Err(RenderError::Unavailable(
                 self.availability
                     .as_ref()
@@ -253,14 +267,23 @@ impl RenderPool {
                     .unwrap_or_else(|| "no render workers".to_string()),
             ));
         }
-        let index = self.next.fetch_add(1, Ordering::Relaxed) % self.senders.len();
-        self.senders[index]
+        let index = self.next.fetch_add(1, Ordering::Relaxed) % senders.len();
+        senders[index]
             .send(job)
             .map_err(|_| RenderError::Unavailable("render worker is gone".to_string()))
     }
 }
 
-fn worker_loop(pdfium: Pdfium, receiver: Receiver<Job>, cache_bytes: u64) {
+fn job_is_thumbnail(job: &Job) -> bool {
+    matches!(job, Job::Crop { scale, transparent, .. } if *scale <= 0.35 && !*transparent)
+}
+
+fn worker_loop(
+    pdfium: Pdfium,
+    receiver: Receiver<Job>,
+    low_receiver: Receiver<Job>,
+    cache_bytes: u64,
+) {
     tracing::info!("render worker ready");
     // The worker owns the process-global Pdfium for its whole lifetime. Leaking
     // the handle lets the parsed-document cache hold `PdfDocument<'static>`
@@ -276,7 +299,32 @@ fn worker_loop(pdfium: Pdfium, receiver: Receiver<Job>, cache_bytes: u64) {
         })
         .max_capacity(cache_bytes.max(1))
         .build();
-    while let Ok(job) = receiver.recv() {
+    loop {
+        let job = loop {
+            if let Ok(job) = receiver.try_recv() {
+                break job;
+            }
+            if let Ok(job) = low_receiver.try_recv() {
+                break job;
+            }
+            match receiver.recv_timeout(Duration::from_millis(25)) {
+                Ok(job) => break job,
+                Err(RecvTimeoutError::Timeout) => {
+                    match low_receiver.recv_timeout(Duration::from_millis(25)) {
+                        Ok(job) => break job,
+                        Err(RecvTimeoutError::Timeout) => continue,
+                        Err(RecvTimeoutError::Disconnected) => match receiver.recv() {
+                            Ok(job) => break job,
+                            Err(_) => return,
+                        },
+                    }
+                }
+                Err(RecvTimeoutError::Disconnected) => match low_receiver.recv() {
+                    Ok(job) => break job,
+                    Err(_) => return,
+                },
+            }
+        };
         match job {
             Job::Tile {
                 path,
