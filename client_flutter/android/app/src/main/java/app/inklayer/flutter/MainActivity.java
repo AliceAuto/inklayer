@@ -5,7 +5,10 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.Display;
+import android.view.ViewGroup;
 import android.view.WindowManager;
+
+import java.util.List;
 
 import androidx.annotation.NonNull;
 
@@ -23,8 +26,12 @@ import io.flutter.plugin.common.MethodChannel;
 public class MainActivity extends FlutterActivity {
     private static final String DEEP_LINK_CHANNEL =
             "app.inklayer.flutter/deeplink";
+    private static final String INK_OVERLAY_CHANNEL =
+            "app.inklayer.flutter/ink_overlay";
 
     private MethodChannel deepLinkChannel;
+    private MethodChannel inkOverlayChannel;
+    private NativeInkOverlayView inkOverlayView;
     private String pendingLink;
 
     @Override
@@ -32,6 +39,7 @@ public class MainActivity extends FlutterActivity {
         pendingLink = extractLink(getIntent());
         super.onCreate(savedInstanceState);
         applyMaxRefreshRate();
+        ensureOverlayAttached();
     }
 
     @Override
@@ -52,6 +60,48 @@ public class MainActivity extends FlutterActivity {
                 result.notImplemented();
             }
         });
+
+        inkOverlayChannel = new MethodChannel(
+                flutterEngine.getDartExecutor().getBinaryMessenger(),
+                INK_OVERLAY_CHANNEL);
+        inkOverlayView = new NativeInkOverlayView(this, inkOverlayChannel);
+        inkOverlayChannel.setMethodCallHandler((call, result) -> {
+            if ("configure".equals(call.method)) {
+                boolean enabled = Boolean.TRUE.equals(call.argument("enabled"));
+                @SuppressWarnings("unchecked")
+                List<Double> matrix = call.argument("matrix");
+                @SuppressWarnings("unchecked")
+                List<Double> rect = call.argument("rect");
+                Integer color = call.argument("color");
+                Double width = call.argument("width");
+                inkOverlayView.configure(enabled, matrix, rect, color, width);
+                result.success(null);
+            } else if ("cancel".equals(call.method)) {
+                inkOverlayView.cancelStroke();
+                result.success(null);
+            } else {
+                result.notImplemented();
+            }
+        });
+        ensureOverlayAttached();
+    }
+
+    private void ensureOverlayAttached() {
+        if (inkOverlayView == null) {
+            return;
+        }
+        ViewGroup content = findViewById(android.R.id.content);
+        if (content == null) {
+            return;
+        }
+        if (inkOverlayView.getParent() == null) {
+            content.addView(
+                    inkOverlayView,
+                    new ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+        content.bringChildToFront(inkOverlayView);
     }
 
     @Override

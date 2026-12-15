@@ -107,3 +107,10 @@ Vessel PDF 是**以 PDF 为权威文件的批注引擎**。两者有重叠，但
 “HandNote 有的功能全部同等复现”不是一次补丁，而是从 **PDF 批注引擎**扩展到
 **原生手写笔记应用**。当前最合理的路线是先做 Phase 1，把书写工具与墨迹模型补齐；
 Phase 2 再决定是否引入 `.vesselnote` 这一新文档类型。
+
+## 性能补充（0.4.50）
+
+Android 新增实验性 `NativeInkOverlayView`：顶层透明 View 只接管画布内的触控笔事件，
+用平台 Canvas 硬件加速绘制湿墨，抬笔后通过 MethodChannel 回传 canonical 坐标与压力。
+开关位于画笔设置中，默认关闭，失败或关闭时自动走 Flutter 湿墨路径。Windows 仍未接入
+原生 overlay。

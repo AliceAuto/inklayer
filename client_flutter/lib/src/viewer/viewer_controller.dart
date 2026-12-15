@@ -255,8 +255,8 @@ class ViewerController extends ChangeNotifier {
   bool _liveSendScheduled = false;
   bool _textPlacement = false;
   bool _predictionEnabled = true;
-  bool _predictionDebug = false;
   bool _nativeInkEnabled = false;
+  bool _predictionDebug = false;
   double _predictionGain = 1.0;
   double _predictionHorizonMs = 8.0;
   _PanGesture? _pan;
@@ -286,6 +286,16 @@ class ViewerController extends ChangeNotifier {
   ViewerTool get tool => _tool;
 
   bool get predictionEnabled => _predictionEnabled;
+
+  /// Android-only experimental native wet-ink overlay. Disabled by default
+  /// until validated on device; Flutter wet ink remains the fallback.
+  bool get nativeInkEnabled => _nativeInkEnabled;
+
+  void setNativeInkEnabled(bool value) {
+    if (_nativeInkEnabled == value) return;
+    _nativeInkEnabled = value;
+    notifyListeners();
+  }
 
   bool get textPlacement => _textPlacement;
 
@@ -351,14 +361,6 @@ class ViewerController extends ChangeNotifier {
     final dx = b.x - a.x;
     final dy = b.y - a.y;
     return math.sqrt(dx * dx + dy * dy);
-  }
-
-  bool get nativeInkEnabled => _nativeInkEnabled;
-
-  void setNativeInkEnabled(bool enabled) {
-    if (_nativeInkEnabled == enabled) return;
-    _nativeInkEnabled = enabled;
-    notifyListeners();
   }
 
   /// Optional hit test for floating UI chrome (tool dock, banners). Pointer
@@ -1908,6 +1910,38 @@ class ViewerController extends ChangeNotifier {
         isFinal: false,
       );
     });
+  }
+
+  /// Commit a stroke drawn by the native overlay. Points are already canonical.
+  void commitNativeStroke(List<InkPoint> points) {
+    if (readOnly || points.isEmpty || _active != null) return;
+    final tool = switch (_tool) {
+      ViewerTool.pen || ViewerTool.shape => Tool.pen,
+      ViewerTool.highlighter => Tool.highlighter,
+      ViewerTool.marker => Tool.marker,
+      ViewerTool.eraser => Tool.pen,
+      ViewerTool.lasso => Tool.pen,
+      ViewerTool.laser => Tool.pen,
+    };
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final active = ActiveInk(
+      id: const Uuid().v7(),
+      tool: tool,
+      color: brushes.colorFor(_tool),
+      width: brushes.widthFor(_tool),
+      startedAt: now,
+    );
+    for (final point in points) {
+      active.addPoint(point);
+    }
+    _strokeStartedAt = now;
+    _pressureEma = null;
+    _predictor.clear();
+    _strokeTimedSamples.clear();
+    _clearPrediction();
+    _active = active;
+    ink.setActive(active);
+    _commitActive();
   }
 
   void _commitActive() {

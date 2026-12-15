@@ -17,6 +17,7 @@ import '../models/doc.dart';
 import '../platform/config_store.dart';
 import '../platform/device_identity.dart';
 import '../platform/ink_telemetry.dart';
+import '../platform/native_ink_overlay.dart';
 import '../platform/page_export.dart';
 import '../platform/prediction_settings.dart';
 import '../platform/updates.dart';
@@ -83,6 +84,10 @@ class _ViewerPageState extends State<ViewerPage>
   final GlobalKey _toolDockKey = GlobalKey();
   final GlobalKey _syncBannerKey = GlobalKey();
   final GlobalKey _textHintKey = GlobalKey();
+  final GlobalKey _canvasHostKey = GlobalKey();
+  NativeInkOverlay? _nativeInkOverlay;
+  String? _lastNativeOverlayKey;
+  bool _nativeOverlaySyncScheduled = false;
   late final Ticker _frameTicker;
 
   @override
@@ -140,12 +145,18 @@ class _ViewerPageState extends State<ViewerPage>
         return;
       }
       controller.addListener(_onControllerChanged);
+      _nativeInkOverlay?.dispose();
+      _nativeInkOverlay = NativeInkOverlay(
+        onCommit: controller.commitNativeStroke,
+      );
+      _lastNativeOverlayKey = null;
       setState(() {
         _manifest = manifest;
         _controller = controller;
         _loading = false;
       });
       _syncPredictionTicker();
+      _scheduleNativeOverlaySync();
       final requestedPage = widget.initialPage;
       if (requestedPage != null) controller.goToPage(requestedPage);
       _syncPageInput();
@@ -166,6 +177,7 @@ class _ViewerPageState extends State<ViewerPage>
     if (!mounted || controller == null) return;
     _syncPageInput();
     _syncPredictionTicker();
+    _scheduleNativeOverlaySync();
     final zoomPercent = (controller.zoom * 100).round();
     final changed =
         controller.predictionDebug ||
@@ -204,6 +216,79 @@ class _ViewerPageState extends State<ViewerPage>
     }
   }
 
+  void _scheduleNativeOverlaySync() {
+    if (_nativeOverlaySyncScheduled) return;
+    _nativeOverlaySyncScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _nativeOverlaySyncScheduled = false;
+      if (!mounted) return;
+      _syncNativeInkOverlay();
+    });
+  }
+
+  void _syncNativeInkOverlay() {
+    final overlay = _nativeInkOverlay;
+    final controller = _controller;
+    if (overlay == null) return;
+    final tool = controller?.tool;
+    final allowed =
+        controller != null &&
+        controller.nativeInkEnabled &&
+        !widget.readOnly &&
+        !controller.textPlacement &&
+        (tool == ViewerTool.pen ||
+            tool == ViewerTool.highlighter ||
+            tool == ViewerTool.marker ||
+            tool == ViewerTool.shape);
+    final box = _canvasHostKey.currentContext?.findRenderObject();
+    if (!allowed || box is! RenderBox || !box.attached) {
+      if (_lastNativeOverlayKey != 'disabled') {
+        _lastNativeOverlayKey = 'disabled';
+        unawaited(overlay.disable());
+      }
+      return;
+    }
+    final resolvedTool = tool!;
+    final inkTool = switch (resolvedTool) {
+      ViewerTool.highlighter => Tool.highlighter,
+      ViewerTool.marker => Tool.marker,
+      _ => Tool.pen,
+    };
+    final rgba = controller.brushes.colorFor(resolvedTool);
+    final alpha = ((rgba & 0xff) * inkTool.alpha).round().clamp(0, 255);
+    final color = (alpha << 24) | ((rgba >> 8) & 0xffffff);
+    final width = controller.brushes.widthFor(resolvedTool);
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final origin = box.localToGlobal(Offset.zero);
+    final m = controller.transformer.canonicalMatrix();
+    final matrix = <double>[
+      m.a * dpr,
+      m.b * dpr,
+      m.c * dpr,
+      m.d * dpr,
+      (m.e + origin.dx) * dpr,
+      (m.f + origin.dy) * dpr,
+    ];
+    final rect = <double>[
+      origin.dx * dpr,
+      origin.dy * dpr,
+      box.size.width * dpr,
+      box.size.height * dpr,
+    ];
+    final key = '1|${matrix.join(',')}|${rect.join(',')}|$color|$width';
+    if (key == _lastNativeOverlayKey) return;
+    _lastNativeOverlayKey = key;
+    unawaited(
+      overlay.configure(
+        enabled: true,
+        matrix: matrix,
+        rect: rect,
+        color: color,
+        width: width,
+      ),
+    );
+  }
+
   void _syncPageInput() {
     final controller = _controller;
     if (controller == null || _pageFocus.hasFocus) return;
@@ -213,6 +298,12 @@ class _ViewerPageState extends State<ViewerPage>
 
   @override
   void dispose() {
+    final overlay = _nativeInkOverlay;
+    _nativeInkOverlay = null;
+    if (overlay != null) {
+      unawaited(overlay.disable());
+      overlay.dispose();
+    }
     _frameTicker.dispose();
     _controller?.removeListener(_onControllerChanged);
     _controller?.dispose();
@@ -301,7 +392,10 @@ class _ViewerPageState extends State<ViewerPage>
                   if (controller != null)
                     Listener(
                       onPointerDown: (_) => _viewerFocus.requestFocus(),
-                      child: InkCanvasView(controller: controller),
+                      child: KeyedSubtree(
+                        key: _canvasHostKey,
+                        child: InkCanvasView(controller: controller),
+                      ),
                     ),
                   if (_loading) const _LoadingOverlay(label: '正在打开 PDF…'),
                   if (_error != null)
@@ -1422,6 +1516,13 @@ class _ToolDock extends StatelessWidget {
                       ),
                       if (tool == ViewerTool.pen || tool == ViewerTool.shape)
                         _pressureCurveControls(context, controller, setState),
+                      if (!kIsWeb &&
+                          defaultTargetPlatform == TargetPlatform.android &&
+                          (tool == ViewerTool.pen ||
+                              tool == ViewerTool.shape ||
+                              tool == ViewerTool.highlighter ||
+                              tool == ViewerTool.marker))
+                        _nativeInkControls(context, controller, setState),
                       _predictionControls(context, controller, setState),
                     ],
                   ),
@@ -1465,6 +1566,30 @@ class _ToolDock extends StatelessWidget {
           ],
         );
       },
+    );
+  }
+
+  static Widget _nativeInkControls(
+    BuildContext context,
+    ViewerController controller,
+    StateSetter setState,
+  ) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Divider(height: 24),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('原生湿墨（实验）'),
+          subtitle: const Text('Android 用平台 Canvas 直接绘制活动笔迹；抬笔后回填 CRDT。'),
+          value: controller.nativeInkEnabled,
+          onChanged: (value) {
+            setState(() {});
+            controller.setNativeInkEnabled(value);
+            unawaited(PredictionSettings.saveNativeInkEnabled(value));
+          },
+        ),
+      ],
     );
   }
 

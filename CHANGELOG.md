@@ -21,6 +21,17 @@
 - 系统菜单 / 拖放打开
 - 更多真实手写笔设备的延迟与掌压验收
 
+## [0.4.50] - 2026-12-15
+
+### Added
+
+- Android 原生湿墨 overlay（实验开关「原生湿墨（实验）」，默认关闭）：
+  - 顶层透明 `NativeInkOverlayView` 在 PDF 画布区域接管触控笔事件；
+  - 使用 Android Canvas + 硬件加速直接绘制湿墨，支持历史触控点采样（historical events）；
+  - 通过 MethodChannel 把 canonical PDF 坐标、压力、时间回传 Dart，提交 CRDT/FFI；
+  - 非触控笔事件、画布外的触控笔和关闭开关时全部透传给 Flutter。
+- Windows 仍使用 Flutter 湿墨路径；原生 overlay 仅 Android 启用。
+
 ## [0.4.49] - 2026-12-14
 
 ### Performance
@@ -282,7 +293,8 @@
 - 机器可读协议契约与架构决策记录。
 - 坐标变换、笔迹几何、同步与烘焙测试基线。
 
-[Unreleased]: https://github.com/AliceAuto/vessel-pdf/compare/v0.4.49...HEAD
+[Unreleased]: https://github.com/AliceAuto/vessel-pdf/compare/v0.4.50...HEAD
+[0.4.50]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.50
 [0.4.49]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.49
 [0.4.48]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.48
 [0.4.47]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.47
