@@ -4,6 +4,14 @@ Vessel PDF 的核心是一个 **local-first 的 PDF 手写与批注引擎**，�
 也不是 Obsidian 专属插件。仓库里的 Flutter 客户端、Tauri/Web 客户端和 Obsidian 插件
 都是这个引擎的参考实现或集成示例。
 
+## 当前架构总览
+
+![当前架构：逻辑分层与物理连接](assets/architecture-current.png)
+
+左图是逻辑职责分层（资源宿主 → 插件绑定层 → 服务端 → 编辑客户端）；右图是物理连接：
+插件、Android、PC、Web/CLI 都只连服务端，插件通过服务端 `control/open` 间接影响客户端。
+插件与编辑客户端之间没有直连边。
+
 ## 架构图
 
 ### 分层视角
