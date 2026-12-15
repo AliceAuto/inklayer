@@ -74,7 +74,10 @@ public class MainActivity extends FlutterActivity {
                 List<Double> rect = call.argument("rect");
                 Integer color = call.argument("color");
                 Double width = call.argument("width");
-                inkOverlayView.configure(enabled, matrix, rect, color, width);
+                Double pressureExponent = call.argument("pressureExponent");
+                Double pressureGain = call.argument("pressureGain");
+                inkOverlayView.configure(
+                        enabled, matrix, rect, color, width, pressureExponent, pressureGain);
                 result.success(null);
             } else if ("cancel".equals(call.method)) {
                 inkOverlayView.cancelStroke();

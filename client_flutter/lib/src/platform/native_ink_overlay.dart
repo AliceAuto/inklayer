@@ -40,6 +40,8 @@ class NativeInkOverlay {
     required List<double> rect,
     required int color,
     required double width,
+    double pressureExponent = 1.0,
+    double pressureGain = 1.0,
   }) async {
     if (!available) return;
     try {
@@ -49,6 +51,8 @@ class NativeInkOverlay {
         'rect': rect,
         'color': color,
         'width': width,
+        'pressureExponent': pressureExponent,
+        'pressureGain': pressureGain,
       });
     } catch (_) {
       _failed = true;

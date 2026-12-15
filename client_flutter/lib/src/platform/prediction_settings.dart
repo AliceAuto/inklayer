@@ -10,6 +10,7 @@ class PredictionSettings {
   static const String telemetryKey = 'inklayer:prediction-telemetry';
   static const String pressureCurveKey = 'inklayer:pressure-curve';
   static const String nativeInkKey = 'inklayer:native-ink-overlay';
+  static const String pressureGainKey = 'inklayer:pressure-gain';
   static const double defaultGain = 1.0;
 
   static Future<double> loadGain() async {
@@ -77,6 +78,24 @@ class PredictionSettings {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool(nativeInkKey, value);
+    } catch (_) {
+      // A settings write must never break drawing.
+    }
+  }
+
+  static Future<double> loadPressureGain() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return (prefs.getDouble(pressureGainKey) ?? 1.0).clamp(0.5, 2.0);
+    } catch (_) {
+      return 1.0;
+    }
+  }
+
+  static Future<void> savePressureGain(double value) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setDouble(pressureGainKey, value.clamp(0.5, 2.0));
     } catch (_) {
       // A settings write must never break drawing.
     }

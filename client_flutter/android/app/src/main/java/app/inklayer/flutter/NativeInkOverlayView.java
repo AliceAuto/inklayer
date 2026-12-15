@@ -47,9 +47,11 @@ public class NativeInkOverlayView extends View {
 
     // Canonical PDF -> overlay pixels: x' = a*x + c*y + e, y' = b*x + d*y + f.
     private float a = 1f, b = 0f, c = 0f, d = 1f, e = 0f, f = 0f;
+    private double pressureExponent = 1.0;
+    private double pressureGain = 1.0;
 
     private boolean hasPoint = false;
-    private double lastX = 0, lastY = 0, lastP = 0.5;
+    private double lastX = 0, lastY = 0, lastP = 0.5, lastDrawP = 0.5;
     private double firstX = 0, firstY = 0, firstP = 0.5;
     private long downTimeMs = 0;
     private long lastLiveMs = 0;
@@ -75,7 +77,9 @@ public class NativeInkOverlayView extends View {
             List<Double> matrix,
             List<Double> rect,
             Integer color,
-            Double width) {
+            Double width,
+            Double pressureExponent,
+            Double pressureGain) {
         if (!enabled && active) {
             cancelStroke();
         }
@@ -99,6 +103,12 @@ public class NativeInkOverlayView extends View {
         }
         if (width != null) {
             this.width = Math.max(0.2f, width.floatValue());
+        }
+        if (pressureExponent != null && pressureExponent > 0.05 && pressureExponent < 4.0) {
+            this.pressureExponent = pressureExponent;
+        }
+        if (pressureGain != null && pressureGain > 0.1 && pressureGain < 4.0) {
+            this.pressureGain = pressureGain;
         }
         invalidate();
     }
@@ -222,6 +232,13 @@ public class NativeInkOverlayView extends View {
         if (p > 1.0) {
             p = 1.0;
         }
+        // Match the Flutter pen EMA: 60% previous, 40% new. The stored value
+        // stays raw/curved later in Dart, so pressure curves apply exactly once.
+        if (hasPoint) {
+            p = lastP * 0.6 + p * 0.4;
+        }
+        final double gainedP = Math.max(0.0, Math.min(1.0, 0.5 + (p - 0.5) * pressureGain));
+        final double drawP = Math.pow(gainedP, pressureExponent);
         final int t = (int) Math.max(0, Math.min(65535, eventTimeMs - downTimeMs));
 
         if (!hasPoint) {
@@ -229,6 +246,7 @@ public class NativeInkOverlayView extends View {
             firstX = lastX = canonicalX;
             firstY = lastY = canonicalY;
             firstP = lastP = p;
+            lastDrawP = drawP;
             addFlatPoint(canonicalX, canonicalY, p, t);
             return;
         }
@@ -237,7 +255,7 @@ public class NativeInkOverlayView extends View {
         if (ddx * ddx + ddy * ddy < 0.0025) {
             return;
         }
-        final double avgP = (lastP + p) * 0.5;
+        final double avgP = (lastDrawP + drawP) * 0.5;
         int bucket = (int) Math.floor(avgP * BUCKETS);
         if (bucket < 0) bucket = 0;
         if (bucket >= BUCKETS) bucket = BUCKETS - 1;
@@ -248,6 +266,7 @@ public class NativeInkOverlayView extends View {
         lastX = canonicalX;
         lastY = canonicalY;
         lastP = p;
+        lastDrawP = drawP;
     }
 
     private void addFlatPoint(double x, double y, double p, int t) {
@@ -324,7 +343,9 @@ public class NativeInkOverlayView extends View {
         final int count = points.size() / 4;
         if (count <= 1) {
             dotPaint.setColor(color);
-            final float radius = width * 0.5f * (0.4f + 0.6f * (float) firstP);
+            final double gained = Math.max(0.0, Math.min(1.0, 0.5 + (firstP - 0.5) * pressureGain));
+            final double curved = Math.pow(gained, pressureExponent);
+            final float radius = width * 0.5f * (0.4f + 0.6f * (float) curved);
             canvas.drawCircle((float) firstX, (float) firstY, radius, dotPaint);
         } else {
             strokePaint.setColor(color);

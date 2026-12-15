@@ -21,6 +21,18 @@
 - 系统菜单 / 拖放打开
 - 更多真实手写笔设备的延迟与掌压验收
 
+## [0.4.52] - 2026-12-15
+
+### Added
+
+- 压感力度滑块（0.50×–2.00×，持久化）：围绕 0.5 放大/压缩压力差，轻压与重压的粗细差可调。
+- 压感 EMA 从 0.7/0.3 调整为 0.6/0.4，降低抬笔/换向时的迟滞。
+
+### Fixed
+
+- Android 原生湿墨现在也应用压感曲线与力度：湿墨绘制、live 上行、最终 commit 使用同一
+  压力映射，不再出现原生模式压感曲线无效。
+
 ## [0.4.51] - 2026-12-15
 
 ### Added
@@ -301,7 +313,8 @@
 - 机器可读协议契约与架构决策记录。
 - 坐标变换、笔迹几何、同步与烘焙测试基线。
 
-[Unreleased]: https://github.com/AliceAuto/vessel-pdf/compare/v0.4.51...HEAD
+[Unreleased]: https://github.com/AliceAuto/vessel-pdf/compare/v0.4.52...HEAD
+[0.4.52]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.52
 [0.4.51]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.51
 [0.4.50]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.50
 [0.4.49]: https://github.com/AliceAuto/vessel-pdf/releases/tag/v0.4.49

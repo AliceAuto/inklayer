@@ -285,6 +285,8 @@ class _ViewerPageState extends State<ViewerPage>
         rect: rect,
         color: color,
         width: width,
+        pressureExponent: controller.brushes.pressureCurve.exponent,
+        pressureGain: controller.brushes.pressureGain,
       ),
     );
   }
@@ -1631,6 +1633,26 @@ class _ToolDock extends StatelessWidget {
             controller.setPressureCurve(curve);
             unawaited(PredictionSettings.savePressureCurve(curve));
           },
+        ),
+        const SizedBox(height: 8),
+        Text('压感力度 ${controller.brushes.pressureGain.toStringAsFixed(2)}×'),
+        Slider(
+          value: controller.brushes.pressureGain,
+          min: 0.5,
+          max: 2.0,
+          divisions: 30,
+          onChanged: (value) {
+            setState(() {});
+            controller.setPressureGain(value);
+          },
+          onChangeEnd: (value) {
+            unawaited(PredictionSettings.savePressureGain(value));
+          },
+        ),
+        Text(
+          '力度越大，轻压和重压的粗细差越明显；1.00× 为线性。',
+          style: Theme.of(context).textTheme.bodySmall
+              ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
         ),
         const SizedBox(height: 4),
         Text(

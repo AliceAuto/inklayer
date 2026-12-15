@@ -53,6 +53,7 @@ class BrushSettings {
     this.markerColor = 0x2563ebff,
     this.laserColor = 0xff3b30ff,
     this.pressureCurve = PressureCurve.linear,
+    this.pressureGain = 1.0,
   });
 
   double penWidth;
@@ -65,6 +66,7 @@ class BrushSettings {
   int markerColor;
   int laserColor;
   PressureCurve pressureCurve;
+  double pressureGain;
 
   double widthFor(ViewerTool tool) => switch (tool) {
     ViewerTool.pen || ViewerTool.shape => penWidth,
@@ -316,6 +318,20 @@ class ViewerController extends ChangeNotifier {
     if (brushes.pressureCurve == curve) return;
     brushes.pressureCurve = curve;
     notifyListeners();
+  }
+
+  void setPressureGain(double gain) {
+    final clamped = gain.clamp(0.5, 2.0).toDouble();
+    if (brushes.pressureGain == clamped) return;
+    brushes.pressureGain = clamped;
+    notifyListeners();
+  }
+
+  double _shapePressure(double pressure) {
+    final gained = (0.5 + (pressure - 0.5) * brushes.pressureGain)
+        .clamp(0.0, 1.0)
+        .toDouble();
+    return brushes.pressureCurve.apply(gained);
   }
 
   bool get predictionDebug => _predictionDebug;
@@ -1751,12 +1767,12 @@ class ViewerController extends ChangeNotifier {
     if (isPen) {
       final raw = event.pressure > 0 ? event.pressure : 0.35;
       final previous = _pressureEma;
-      pressure = previous == null ? raw : previous * 0.7 + raw * 0.3;
+      pressure = previous == null ? raw : previous * 0.6 + raw * 0.4;
       _pressureEma = pressure;
     } else if (isTouch) {
       pressure = event.pressure > 0 ? event.pressure : 0.5;
     }
-    pressure = brushes.pressureCurve.apply(pressure);
+    pressure = _shapePressure(pressure);
     final elapsed = DateTime.now().millisecondsSinceEpoch - _strokeStartedAt;
     return InkPoint(
       x: quantize(canonical.x),
@@ -1916,6 +1932,10 @@ class ViewerController extends ChangeNotifier {
   /// local ink model (the overlay already draws them).
   void updateNativeLiveStroke(String strokeId, List<InkPoint> points) {
     if (readOnly || points.isEmpty) return;
+    final curved = <InkPoint>[
+      for (final point in points)
+        point.copyWith(pressure: _shapePressure(point.pressure)),
+    ];
     final tool = switch (_tool) {
       ViewerTool.pen || ViewerTool.shape => Tool.pen,
       ViewerTool.highlighter => Tool.highlighter,
@@ -1930,7 +1950,7 @@ class ViewerController extends ChangeNotifier {
       tool: tool,
       width: brushes.widthFor(_tool),
       color: brushes.colorFor(_tool),
-      points: points,
+      points: curved,
       isFinal: false,
     );
   }
@@ -1957,7 +1977,7 @@ class ViewerController extends ChangeNotifier {
       startedAt: now,
     );
     for (final point in points) {
-      active.addPoint(point);
+      active.addPoint(point.copyWith(pressure: _shapePressure(point.pressure)));
     }
     _strokeStartedAt = now;
     _pressureEma = null;
