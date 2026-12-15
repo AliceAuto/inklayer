@@ -120,12 +120,22 @@ Future<ReleaseInfo?> fetchFlutterRelease(
           headers: <String, String>{'Authorization': 'Bearer $token'},
         )
         .timeout(const Duration(seconds: 10));
-    if (response.statusCode != 200) return null;
+    if (response.statusCode != 200) {
+      debugPrint(
+        '[updates] GET /api/v1/releases/flutter/latest -> HTTP '
+        '${response.statusCode}',
+      );
+      return null;
+    }
     final parsed = jsonDecode(response.body);
-    if (parsed is! Map) return null;
+    if (parsed is! Map) {
+      debugPrint('[updates] release manifest is not a JSON object');
+      return null;
+    }
     final info = ReleaseInfo.fromJson(Map<String, dynamic>.from(parsed));
     return info.version.isEmpty ? null : info;
-  } catch (_) {
+  } catch (error) {
+    debugPrint('[updates] update check failed: $error');
     return null;
   } finally {
     if (client == null) httpClient.close();

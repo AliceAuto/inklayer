@@ -11,6 +11,7 @@ services:
       INKLAYER_BIND: "0.0.0.0:7801"
       INKLAYER_DATA_DIR: "/data"
       INKLAYER_WATCH_ROOTS: "/vault"
+      INKLAYER_RELEASES_DIR: "/releases"
       INKLAYER_TOKEN: "${INKLAYER_TOKEN:?set INKLAYER_TOKEN in .env or the shell}"
       INKLAYER_ALLOWED_ORIGINS: "${INKLAYER_ALLOWED_ORIGINS:-}"
       INKLAYER_RENDER_THREADS: "${INKLAYER_RENDER_THREADS:-2}"
@@ -18,6 +19,7 @@ services:
     volumes:
       - "${INKLAYER_DATA_DIR:-./data}:/data"
       - "${INKLAYER_VAULT:-./vault}:/vault"
+      - "${INKLAYER_RELEASES_HOST_DIR:-./releases}:/releases:ro"
       # Mount a pdfium build to enable tiles/crops:
       # - "${INKLAYER_PDFIUM_DIR:-./pdfium}:/opt/pdfium:ro"
     restart: unless-stopped

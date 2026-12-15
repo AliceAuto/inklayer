@@ -107,7 +107,7 @@ cp .env.example .env
 # 生成一个强 token，填入 .env 的 INKLAYER_TOKEN
 openssl rand -hex 32
 
-mkdir -p vault data
+mkdir -p vault data releases
 docker compose up -d --build
 curl http://127.0.0.1:7801/api/v1/health
 ```

@@ -149,6 +149,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     if (config == null || !config.hasToken) return;
     final info = await fetchFlutterRelease(config.serverUrl, config.token);
     if (!mounted || info == null) return;
+    debugPrint('[updates] installed=$appVersion latest=${info.version}');
     if (!isNewerVersion(info.version) || info.version == _dismissedVersion) {
       return;
     }

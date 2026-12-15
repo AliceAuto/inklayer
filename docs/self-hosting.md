@@ -132,11 +132,26 @@ curl -s http://127.0.0.1:7801/api/v1/health
 node scripts/publish-flutter-release.mjs 0.4.56 --notes "..."
 ```
 
-把 `INKLAYER_RELEASES_DIR` 指向生成的 `releases/` 目录：
+把 `INKLAYER_RELEASES_DIR` 指向生成的 `releases/` 目录；用仓库自带的
+`docker-compose.yml` 时该目录已默认挂载到容器 `/releases`（只读），只需把清单与安装包
+放进宿主机的 `releases/`（或设置 `INKLAYER_RELEASES_HOST_DIR`）：
 
 ```dotenv
+# 宿主机原生运行服务端时：
 INKLAYER_RELEASES_DIR=/srv/inklayer/releases
+# Docker 部署时（compose 内的服务端固定读取 /releases）：
+# INKLAYER_RELEASES_HOST_DIR=./releases
 ```
+
+验证更新接口（需要有效 token）：
+
+```bash
+curl -s -H "Authorization: Bearer $INKLAYER_TOKEN" \
+  http://127.0.0.1:7801/api/v1/releases/flutter/latest | jq .version
+```
+
+返回 404/空说明服务端没有读到 `latest-flutter.json`；Android/Windows 客户端在
+检查失败时会静默跳过，不会弹出任何提示。
 
 服务端每 15 秒扫描一次目录；版本变化时通过 `DOC_EVENT(kind=9)` 广播。
 客户端在启动、每 2 分钟、回到前台以及收到推送时检查更新。
