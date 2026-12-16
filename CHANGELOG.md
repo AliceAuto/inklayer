@@ -8,6 +8,8 @@
 
 ## [Unreleased]
 
+## [0.4.57] - 2026-12-16
+
 ### Fixed
 
 - 更新通道开箱可用：未设置 `INKLAYER_RELEASES_DIR` 时，若当前目录存在

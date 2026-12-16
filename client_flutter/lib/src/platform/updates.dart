@@ -13,7 +13,7 @@ import '../api/api_client.dart';
 
 const String appVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '0.4.56',
+  defaultValue: '0.4.57',
 );
 
 class ReleaseFile {
