@@ -63,8 +63,10 @@ RecognizedShape? recognizeShape(
   if (pathLength < diagonal * 0.8) return null;
 
   final gap = (points.last - points.first).length;
+  // Hand-drawn closed shapes often stop a little short. The previous 12%/22%
+  // window rejected visible gaps that a user still expects to close.
   final closed =
-      gap <= math.max(1.0, math.min(pathLength * 0.12, diagonal * 0.22));
+      gap <= math.max(1.0, math.min(pathLength * 0.18, diagonal * 0.30));
   final pressure = _medianPressure(raw);
   final duration = raw.last.t.clamp(0, 65535).toDouble();
 
@@ -189,7 +191,15 @@ class _RectangleFit {
 }
 
 class _EllipseFit {
-  const _EllipseFit(this.angle, this.cu, this.cv, this.rx, this.ry, this.error);
+  const _EllipseFit(
+    this.angle,
+    this.cu,
+    this.cv,
+    this.rx,
+    this.ry,
+    this.error,
+    this.maxDeviation,
+  );
 
   final double angle;
   final double cu;
@@ -197,6 +207,7 @@ class _EllipseFit {
   final double rx;
   final double ry;
   final double error;
+  final double maxDeviation;
 }
 
 List<_V> _sanitize(List<InkPoint> raw) {
@@ -529,7 +540,15 @@ _Candidate? _fitEllipse(
       if (fit != null && fit.error < current.error) best = fit;
     }
   }
-  if (best == null || best.error > 0.08) return null;
+  if (best == null) return null;
+  final aspect = math.min(best.rx, best.ry) / math.max(best.rx, best.ry);
+  final strict = best.error <= 0.10 && best.maxDeviation <= 0.45;
+  // A round-ish freehand loop with visible wobble should still become a clean
+  // ellipse instead of falling back to ink. Polygons/rectangles are compared
+  // separately and win when they fit better.
+  final rounded =
+      best.error <= 0.22 && best.maxDeviation <= 0.60 && aspect >= 0.55;
+  if (!strict && !rounded) return null;
 
   final cos = math.cos(best.angle);
   final sin = math.sin(best.angle);
@@ -578,9 +597,9 @@ _EllipseFit? _ellipseFitAt(List<_V> points, double angle) {
     sumSquares += deviation * deviation;
     maxDeviation = math.max(maxDeviation, deviation);
   }
-  if (maxDeviation > 0.35) return null;
+  if (maxDeviation > 0.60) return null;
   final rms = math.sqrt(sumSquares / points.length);
-  return _EllipseFit(angle, cu, cv, rx, ry, rms);
+  return _EllipseFit(angle, cu, cv, rx, ry, rms, maxDeviation);
 }
 
 _V _ellipsePoint(_EllipseFit fit, double angle) {
@@ -598,7 +617,30 @@ _Candidate? _fitPolygon(
   double pressure,
   double duration,
 ) {
-  final tolerance = math.max(1.0, diagonal * 0.045);
+  // Try the faithful simplification first. Wobbly hand-drawn corners that RDP
+  // over-segments get progressively coarser retries before giving up.
+  for (final factor in const <double>[0.055, 0.075, 0.095]) {
+    final candidate = _fitPolygonAt(
+      points,
+      pathLength,
+      diagonal,
+      pressure,
+      duration,
+      math.max(1.0, diagonal * factor),
+    );
+    if (candidate != null) return candidate;
+  }
+  return null;
+}
+
+_Candidate? _fitPolygonAt(
+  List<_V> points,
+  double pathLength,
+  double diagonal,
+  double pressure,
+  double duration,
+  double tolerance,
+) {
   final simplified = _simplify(points, tolerance);
   final corners = <_V>[...simplified];
   if (corners.length > 1 &&
@@ -624,6 +666,26 @@ _Candidate? _fitPolygon(
       if (duplicated || spike) {
         corners.removeAt(index);
         pruned = true;
+        break;
+      }
+    }
+  }
+  // Collapse near-straight vertices and sharp closure cusps that RDP leaves
+  // behind on rounded hand-drawn corners. This is what turns a wobbly
+  // four-lobe circle into a usable polygon instead of falling back to ink.
+  var collapsed = true;
+  while (collapsed && corners.length > 3) {
+    collapsed = false;
+    for (var index = 0; index < corners.length; index += 1) {
+      final previous = corners[(index - 1 + corners.length) % corners.length];
+      final next = corners[(index + 1) % corners.length];
+      final incoming = (previous - corners[index]).normalized();
+      final outgoing = (next - corners[index]).normalized();
+      final angle = math.acos(incoming.dot(outgoing).clamp(-1.0, 1.0));
+      if (angle > math.pi * 160 / 180 ||
+          (angle < math.pi * 8 / 180 && corners.length > 3)) {
+        corners.removeAt(index);
+        collapsed = true;
         break;
       }
     }
@@ -668,11 +730,11 @@ _Candidate? _fitPolygon(
     );
   }
   final error = totalDistance / points.length / diagonal;
-  if (error > 0.035) return null;
+  if (error > 0.04) return null;
   // Every side must be straight on its own. A lobed closed blob can have a
   // low mean distance to a pentagon but bulges away from individual edges.
   for (final maximum in edgeMaximum) {
-    if (maximum > diagonal * 0.055) return null;
+    if (maximum > diagonal * 0.08) return null;
   }
 
   for (var index = 0; index < corners.length; index += 1) {
@@ -681,7 +743,9 @@ _Candidate? _fitPolygon(
     final incoming = (previous - corners[index]).normalized();
     final outgoing = (next - corners[index]).normalized();
     final angle = math.acos(incoming.dot(outgoing).clamp(-1.0, 1.0));
-    if (angle < math.pi / 18 || angle > math.pi * 0.92) return null;
+    if (angle < math.pi * 7.5 / 180 || angle > math.pi * 170 / 180) {
+      return null;
+    }
   }
 
   final samples = <_V>[

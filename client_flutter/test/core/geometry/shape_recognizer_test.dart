@@ -341,4 +341,86 @@ void main() {
     }
     expect(previous, closeTo(200, 1));
   });
+
+  test('snaps a wobbly hand-drawn circle to an ellipse', () {
+    final random = math.Random(11);
+    final raw = <InkPoint>[
+      for (var index = 0; index <= 110; index += 1)
+        () {
+          final angle = math.pi * 2 * index / 110;
+          final radius =
+              55 +
+              12 * math.sin(3 * angle + 0.4) +
+              (random.nextDouble() * 2 - 1) * 6;
+          return _point(
+            150 + radius * math.cos(angle),
+            150 + radius * math.sin(angle),
+            index * 6,
+          );
+        }(),
+    ];
+    final shape = recognizeShape(raw);
+    expect(shape, isNotNull);
+    expect(shape!.kind, RecognizedShapeKind.ellipse);
+  });
+
+  test('snaps a noisy rounded triangle instead of keeping ink', () {
+    final random = math.Random(5);
+    final vertices = <_P>[
+      const _P(120, 30),
+      const _P(182, 150),
+      const _P(58, 150),
+    ];
+    final raw = <InkPoint>[];
+    for (var edge = 0; edge < 3; edge += 1) {
+      final a = vertices[edge];
+      final b = vertices[(edge + 1) % 3];
+      for (var index = 0; index < 24; index += 1) {
+        final t = index / 24;
+        raw.add(
+          _point(
+            a.x + (b.x - a.x) * t + (random.nextDouble() * 2 - 1) * 3,
+            a.y + (b.y - a.y) * t + (random.nextDouble() * 2 - 1) * 3,
+            raw.length * 6,
+          ),
+        );
+      }
+    }
+    raw.add(_point(raw.first.x, raw.first.y, raw.length * 6));
+    final shape = recognizeShape(raw);
+    expect(shape, isNotNull);
+    expect(
+      shape!.kind,
+      anyOf(
+        RecognizedShapeKind.triangle,
+        RecognizedShapeKind.polygon,
+        RecognizedShapeKind.ellipse,
+      ),
+    );
+  });
+
+  test('closes a rectangle with a visible gap at the start', () {
+    final corners = <_P>[
+      const _P(50, 50),
+      const _P(250, 50),
+      const _P(250, 150),
+      const _P(50, 150),
+    ];
+    final raw = <InkPoint>[];
+    for (var edge = 0; edge < 4; edge += 1) {
+      final a = corners[edge];
+      final b = corners[(edge + 1) % 4];
+      // The final edge stops at 80%, leaving a gap at the top-left corner.
+      final steps = edge == 3 ? 16 : 20;
+      for (var index = 0; index < steps; index += 1) {
+        final t = index / 20;
+        raw.add(
+          _point(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, raw.length * 6),
+        );
+      }
+    }
+    final shape = recognizeShape(raw);
+    expect(shape, isNotNull);
+    expect(shape!.kind, RecognizedShapeKind.rectangle);
+  });
 }
