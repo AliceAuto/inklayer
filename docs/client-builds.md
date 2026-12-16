@@ -27,7 +27,7 @@ cd client_flutter
 flutter pub get
 flutter analyze
 flutter test
-flutter build windows --release --dart-define=APP_VERSION=0.4.57
+flutter build windows --release --dart-define=APP_VERSION=0.4.58
 ```
 
 产物：
@@ -39,8 +39,8 @@ build/windows/x64/runner/Release/
 生成 NSIS 安装包（需要 `makensis`）：
 
 ```bash
-powershell -ExecutionPolicy Bypass -File ../scripts/build-flutter-installer.ps1 -Version 0.4.57
-# artifacts/VesselPDF_0.4.57_x64-setup.exe
+powershell -ExecutionPolicy Bypass -File ../scripts/build-flutter-installer.ps1 -Version 0.4.58
+# artifacts/VesselPDF_0.4.58_x64-setup.exe
 ```
 
 安装包会注册 `vesselpdf://` 与兼容的 `inklayer://` 协议、开始菜单/桌面快捷方式和卸载项，安装到当前用户目录。
@@ -52,7 +52,7 @@ export ANDROID_HOME=/path/to/Android/Sdk
 export NDK_HOME="$ANDROID_HOME/ndk/27.0.12077973"
 
 cd client_flutter
-flutter build apk --release --target-platform android-arm64 --dart-define=APP_VERSION=0.4.57
+flutter build apk --release --target-platform android-arm64 --dart-define=APP_VERSION=0.4.58
 # build/app/outputs/flutter-apk/app-release.apk
 ```
 
@@ -122,8 +122,8 @@ dart format lib/src/rust
 
 ## 版本与发布
 
-版本号以 `client_flutter/pubspec.yaml` 为准，例如 `0.4.57+67`
-（`versionName=0.4.57`，`versionCode=67`）。发版前同步：
+版本号以 `client_flutter/pubspec.yaml` 为准，例如 `0.4.58+68`
+（`versionName=0.4.58`，`versionCode=68`）。发版前同步：
 
 1. `client_flutter/pubspec.yaml` 的 `version`；
 2. `client_flutter/lib/src/platform/updates.dart` 的 `defaultValue`；
@@ -138,7 +138,7 @@ dart format lib/src/rust
 构建后发布自托管通道：
 
 ```bash
-node scripts/publish-flutter-release.mjs 0.4.57 --notes "修复 ..."
+node scripts/publish-flutter-release.mjs 0.4.58 --notes "修复 ..."
 ```
 
 脚本把**与目标版本同名**的安装包/APK 从 `artifacts/` 复制到 `releases/`，并生成

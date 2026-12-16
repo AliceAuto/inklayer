@@ -1416,6 +1416,33 @@ class _ToolDock extends StatelessWidget {
             key: dockKey,
             mainAxisSize: MainAxisSize.min,
             children: [
+              if (controller.tool == ViewerTool.shape)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: _DockSurface(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 7,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.auto_fix_high_rounded,
+                            size: 16,
+                            color: Theme.of(context).colorScheme.primary,
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            '形状笔已启用：抬笔后自动吸附（钢笔不会吸附）',
+                            style: Theme.of(context).textTheme.labelMedium,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
               if (controller.hasSelection)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 8),
@@ -1516,15 +1543,6 @@ class _PrimaryDock extends StatelessWidget {
         label: '形状 (S)',
         touch: touch,
       ),
-      IconButton(
-        tooltip: '图形资产',
-        onPressed: () => _ToolDockDialogs.showShapeAssets(context, controller),
-        style: IconButton.styleFrom(
-          minimumSize: size,
-          foregroundColor: scheme.onSurfaceVariant,
-        ),
-        icon: const Icon(Icons.interests_rounded, size: 20),
-      ),
       _ToolButton(
         controller: controller,
         tool: ViewerTool.laser,
@@ -1562,6 +1580,15 @@ class _PrimaryDock extends StatelessWidget {
       ),
     ];
     final actions = <Widget>[
+      IconButton(
+        tooltip: '图形资产',
+        onPressed: () => _ToolDockDialogs.showShapeAssets(context, controller),
+        style: IconButton.styleFrom(
+          minimumSize: size,
+          foregroundColor: scheme.onSurfaceVariant,
+        ),
+        icon: const Icon(Icons.interests_rounded, size: 20),
+      ),
       IconButton(
         tooltip: '撤销 (Ctrl+Z)',
         onPressed: controller.canUndo ? controller.undo : null,
