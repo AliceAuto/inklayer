@@ -425,7 +425,7 @@ dependencies = [
 
 [[package]]
 name = "inklayer-ffi"
-version = "0.4.58"
+version = "0.4.59"
 dependencies = [
  "anyhow",
  "flutter_rust_bridge",

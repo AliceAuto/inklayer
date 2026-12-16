@@ -156,6 +156,32 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     setState(() => _updateInfo = info);
   }
 
+  /// Manual check with immediate feedback, so "no prompt" is never ambiguous:
+  /// the user can see whether the server is reachable and which version it has.
+  Future<void> _checkUpdateManually() async {
+    final config = _config;
+    if (config == null || !config.hasToken) {
+      _showMessage('请先连接服务端');
+      return;
+    }
+    _showMessage('正在检查更新…');
+    final info = await fetchFlutterRelease(config.serverUrl, config.token);
+    if (!mounted) return;
+    if (info == null) {
+      _showMessage('检查更新失败，请确认服务端可访问');
+      return;
+    }
+    if (!isNewerVersion(info.version)) {
+      _showMessage('已是最新版本 ${info.version}');
+      return;
+    }
+    setState(() {
+      _updateInfo = info;
+      _dismissedVersion = null;
+    });
+    _showMessage('发现新版本 ${info.version}');
+  }
+
   Future<void> _downloadUpdate() async {
     final info = _updateInfo;
     final config = _config;
@@ -693,6 +719,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
                     : () => setState(() => _libraryVisible = !_libraryVisible),
                 onThemeModeChanged: _changeThemeMode,
                 onDisconnect: () => _confirmDisconnect(context),
+                onCheckUpdate: () => unawaited(_checkUpdateManually()),
               ),
               Expanded(
                 child: compact
@@ -812,6 +839,7 @@ class _TopBar extends StatelessWidget {
     required this.themeMode,
     required this.onThemeModeChanged,
     required this.onDisconnect,
+    required this.onCheckUpdate,
     required this.compact,
     required this.libraryVisible,
     this.selectedDocId,
@@ -822,6 +850,7 @@ class _TopBar extends StatelessWidget {
   final ThemeMode themeMode;
   final ValueChanged<ThemeMode> onThemeModeChanged;
   final VoidCallback onDisconnect;
+  final VoidCallback onCheckUpdate;
   final bool compact;
   final bool libraryVisible;
   final String? selectedDocId;
@@ -965,6 +994,11 @@ class _TopBar extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 4),
+          IconButton(
+            tooltip: '检查更新',
+            onPressed: onCheckUpdate,
+            icon: const Icon(Icons.system_update_alt_rounded, size: 18),
+          ),
           PopupMenuButton<ThemeMode>(
             tooltip: '切换主题',
             iconSize: 19,
